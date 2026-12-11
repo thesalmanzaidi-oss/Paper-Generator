@@ -1,0 +1,6 @@
+{
+  "name": "Auto Paper Generator",
+  "description": "Wizard-driven exam paper generator for school teachers and students from uploaded chapter notes and textbooks.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
