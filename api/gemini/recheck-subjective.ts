@@ -3,7 +3,7 @@ import type {
   PaperConfig,
   SheetPageImage,
   SubjectiveGradeEntry,
-} from '../../src/types/paper';
+} from '../_lib/types.js';
 import {
   callGeminiJsonServer,
   dataUrlToInlinePart,
@@ -13,7 +13,7 @@ import {
   sendError,
   type ApiRequest,
   type ApiResponse,
-} from '../_lib/geminiServer';
+} from '../_lib/geminiServer.js';
 
 export const config = {
   maxDuration: 60,

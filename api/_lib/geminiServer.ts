@@ -11,7 +11,7 @@ import type {
   QuestionBlockConfig,
   QuestionBlockType,
   SheetPageImage,
-} from '../../src/types/paper';
+} from './types.js';
 
 export interface ApiRequest extends IncomingMessage {
   body?: unknown;

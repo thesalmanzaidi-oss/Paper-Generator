@@ -1,5 +1,5 @@
 import { Type, type Schema } from '@google/genai';
-import type { PaperConfig } from '../../src/types/paper';
+import type { PaperConfig } from '../_lib/types.js';
 import {
   buildBasePromptHeader,
   callGeminiJsonServer,
@@ -11,7 +11,7 @@ import {
   TF_ITEM_SCHEMA,
   type ApiRequest,
   type ApiResponse,
-} from '../_lib/geminiServer';
+} from '../_lib/geminiServer.js';
 
 export const config = {
   maxDuration: 60,

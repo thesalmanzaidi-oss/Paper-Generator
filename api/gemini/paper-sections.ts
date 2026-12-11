@@ -1,5 +1,5 @@
 import { Type } from '@google/genai';
-import type { PaperConfig, PaperSectionConfig } from '../../src/types/paper';
+import type { PaperConfig, PaperSectionConfig } from '../_lib/types.js';
 import {
   buildBasePromptHeader,
   callGeminiJsonServer,
@@ -11,7 +11,7 @@ import {
   sendError,
   type ApiRequest,
   type ApiResponse,
-} from '../_lib/geminiServer';
+} from '../_lib/geminiServer.js';
 
 export const config = {
   maxDuration: 60,

@@ -1,5 +1,5 @@
 import type { Part } from '@google/genai';
-import type { PaperConfig, SheetPageImage } from '../../src/types/paper';
+import type { PaperConfig, SheetPageImage } from '../_lib/types.js';
 import {
   callGeminiJsonServer,
   dataUrlToInlinePart,
@@ -10,7 +10,7 @@ import {
   SUBJECTIVE_GRADE_SCHEMA,
   type ApiRequest,
   type ApiResponse,
-} from '../_lib/geminiServer';
+} from '../_lib/geminiServer.js';
 
 export const config = {
   maxDuration: 60,
