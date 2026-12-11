@@ -43,9 +43,16 @@ export default async function handler(req: ApiRequest, rawRes: ApiResponse) {
       entry.questionIndex + 1
     }`;
 
+    const category = meta.category || 'general';
+    const categoryFocus =
+      category === 'linguistic'
+        ? 'Grading Focus (Linguistic): Evaluate content relevance, grammar/spelling/language accuracy, and completeness.'
+        : 'Grading Focus (General): Evaluate key factual points, scientific/conceptual accuracy, and numerical step correctness.';
+
     parts.push({
       text: `Re-check ONLY ${label} (${entry.questionKey}) for this student.
-Subject: ${meta.subject} | Class: ${meta.className} | Language: ${meta.language}
+Subject: ${meta.subject} | Category: ${category} | Class: ${meta.className} | Language: ${meta.language}
+${categoryFocus}
 
 Question: ${entry.questionText}
 Official Answer Key: ${entry.answerKey}
@@ -56,7 +63,7 @@ Current teacher/OCR text for reference (verify against the attached images if im
 
 Instructions:
 - Re-read the attached sheet image(s) carefully (or evaluate the current text if no new handwriting differs).
-- Extract the complete answer accurately (preserve Urdu script if written in Urdu).
+- Extract the complete answer accurately (preserve Urdu/Sindhi Unicode script if written in Urdu or Sindhi).
 - Assign fair marks between 0 and ${entry.maxMarks} (partial marks allowed, never above ${entry.maxMarks}).
 - Give a concise one-line reason noting key points covered or missed.
 - Set confidence to "high" or "low" (low if unclear handwriting or blank).

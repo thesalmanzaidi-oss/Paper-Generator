@@ -25,6 +25,10 @@ import {
   type QuestionBlockConfig,
   type QuestionBlockType,
 } from '../types/paper';
+import {
+  createDefaultGeneralSections,
+  createDefaultSindhiLinguisticSections,
+} from '../utils/patternProfiles';
 
 interface StepMarksSetupProps {
   config: PaperConfig;
@@ -42,8 +46,16 @@ interface StepMarksSetupProps {
 }
 
 const CATALOG_GROUPS: Array<
-  'Language & Grammar' | 'Literature & Comprehension' | 'Objective'
-> = ['Language & Grammar', 'Literature & Comprehension', 'Objective'];
+  | 'Language & Grammar'
+  | 'Literature & Comprehension'
+  | 'Objective'
+  | 'General & STEM'
+> = [
+  'Language & Grammar',
+  'Literature & Comprehension',
+  'Objective',
+  'General & STEM',
+];
 
 export const StepMarksSetup: React.FC<StepMarksSetupProps> = ({
   config,
@@ -60,6 +72,8 @@ export const StepMarksSetup: React.FC<StepMarksSetupProps> = ({
   onGenerate,
 }) => {
   const isUrdu = config.language === 'Urdu';
+  const isSindhi = config.language === 'Sindhi';
+  const isRtl = isUrdu || isSindhi || config.direction === 'rtl';
   const sections = config.sections || [];
   const writtenTarget = Number(config.marksBox?.w ?? config.totalMarks) || 0;
 
@@ -75,6 +89,8 @@ export const StepMarksSetup: React.FC<StepMarksSetupProps> = ({
     const nextIdx = sections.length + 1;
     const defaultTitle = isUrdu
       ? `حصہ ${nextIdx}`
+      : isSindhi
+      ? `حصو ${nextIdx}`
       : `Section ${String.fromCharCode(64 + nextIdx)}`;
     const nextSec: PaperSectionConfig = {
       id: `sec-${Date.now()}`,
@@ -105,7 +121,7 @@ export const StepMarksSetup: React.FC<StepMarksSetupProps> = ({
 
   const addBlockToSection = (sectionId: string) => {
     const chosenType: QuestionBlockType =
-      newBlockTypes[sectionId] || (isUrdu ? 'shortQuestions' : 'mcqs');
+      newBlockTypes[sectionId] || (isUrdu || isSindhi ? 'shortQuestions' : 'mcqs');
     const meta = getBlockTypeMeta(chosenType);
     const newBlock: QuestionBlockConfig = {
       id: `blk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -177,6 +193,7 @@ export const StepMarksSetup: React.FC<StepMarksSetupProps> = ({
       attemptCount: meta.supportsAttemptCount
         ? Math.max(1, Math.min(meta.defaultItemCount, meta.defaultItemCount - 2))
         : undefined,
+      hasOrChoice: false,
       totalMarks: meta.defaultMarks,
       lineLimit: meta.defaultLineLimit,
     });
@@ -206,9 +223,15 @@ export const StepMarksSetup: React.FC<StepMarksSetupProps> = ({
     );
   };
 
-  const applyPreset = (preset: 'urdu' | 'english') => {
+  const applyPreset = (preset: 'urdu' | 'english' | 'sindhi' | 'general') => {
     const nextSections =
-      preset === 'urdu' ? createDefaultUrduSections() : createDefaultEnglishSections();
+      preset === 'urdu'
+        ? createDefaultUrduSections()
+        : preset === 'sindhi'
+        ? createDefaultSindhiLinguisticSections()
+        : preset === 'general'
+        ? createDefaultGeneralSections(config.language)
+        : createDefaultEnglishSections();
     onUpdateSections(nextSections);
   };
 
@@ -278,14 +301,28 @@ export const StepMarksSetup: React.FC<StepMarksSetupProps> = ({
             onClick={() => applyPreset('urdu')}
             className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-800 transition-colors"
           >
-            Urdu 2-Part Standard (80 W)
+            Urdu Linguistic (80 W)
+          </button>
+          <button
+            type="button"
+            onClick={() => applyPreset('sindhi')}
+            className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-800 transition-colors"
+          >
+            Sindhi Linguistic (80 W)
           </button>
           <button
             type="button"
             onClick={() => applyPreset('english')}
             className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-800 transition-colors"
           >
-            English 2-Section Standard (50 W)
+            English Standard (50 W)
+          </button>
+          <button
+            type="button"
+            onClick={() => applyPreset('general')}
+            className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-800 transition-colors"
+          >
+            General Subject (80 W)
           </button>
         </div>
 
@@ -310,7 +347,8 @@ export const StepMarksSetup: React.FC<StepMarksSetupProps> = ({
         {sections.map((section, secIdx) => {
           const secTotal = marksBreakdown.sectionSums[section.id] ?? 0;
           const selectedNewType: QuestionBlockType =
-            newBlockTypes[section.id] || (isUrdu ? 'shortQuestions' : 'mcqs');
+            newBlockTypes[section.id] ||
+            (isUrdu || isSindhi ? 'shortQuestions' : 'mcqs');
 
           return (
             <div
@@ -325,14 +363,18 @@ export const StepMarksSetup: React.FC<StepMarksSetupProps> = ({
                   </label>
                   <input
                     type="text"
-                    dir={isUrdu ? 'rtl' : 'ltr'}
+                    dir={isRtl ? 'rtl' : 'ltr'}
                     value={section.title}
                     onChange={(e) => updateSectionTitle(section.id, e.target.value)}
                     placeholder={
-                      isUrdu ? 'حصہ اول : اردو زبان' : 'Section A: Language'
+                      isUrdu
+                        ? 'حصہ اول : اردو زبان'
+                        : isSindhi
+                        ? 'حصو پهريون : سنڌي ٻولي'
+                        : 'Section A: Language'
                     }
                     className={`w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-bold text-slate-900 focus:border-sky-600 focus:outline-none ${
-                      isUrdu ? 'font-urdu-compact' : ''
+                      isUrdu ? 'font-urdu-compact' : isSindhi ? 'font-sindhi' : ''
                     }`}
                   />
                 </div>
@@ -384,7 +426,9 @@ export const StepMarksSetup: React.FC<StepMarksSetupProps> = ({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[220px]">
                           <span className="font-mono-tabular text-xs font-bold px-2.5 py-1 rounded bg-slate-900 text-white whitespace-nowrap">
-                            {isUrdu ? `سوال ${runningQuestionNum}` : `Q${runningQuestionNum}`}
+                            {isUrdu || isSindhi
+                              ? `سوال ${runningQuestionNum}`
+                              : `Q${runningQuestionNum}`}
                           </span>
 
                           <select
@@ -404,7 +448,7 @@ export const StepMarksSetup: React.FC<StepMarksSetupProps> = ({
                                   (m) => m.categoryGroup === group
                                 ).map((m) => (
                                   <option key={m.type} value={m.type}>
-                                    {m.label} — {m.urduLabel}
+                                    {m.label} — {isSindhi ? m.sindhiLabel : m.urduLabel}
                                   </option>
                                 ))}
                               </optgroup>
@@ -533,11 +577,27 @@ export const StepMarksSetup: React.FC<StepMarksSetupProps> = ({
                         )}
                       </div>
 
+                      {meta.supportsOrChoice && (
+                        <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(block.hasOrChoice)}
+                            onChange={(e) =>
+                              updateBlock(section.id, block.id, {
+                                hasOrChoice: e.target.checked,
+                              })
+                            }
+                            className="rounded border-slate-300 text-sky-700"
+                          />
+                          <span>Include internal "OR" choice per question</span>
+                        </label>
+                      )}
+
                       {/* Optional Custom Heading Prompt */}
                       <div>
                         <input
                           type="text"
-                          dir={isUrdu ? 'rtl' : 'ltr'}
+                          dir={isRtl ? 'rtl' : 'ltr'}
                           value={block.customHeading ?? ''}
                           onChange={(e) =>
                             updateBlock(section.id, block.id, {
@@ -547,10 +607,12 @@ export const StepMarksSetup: React.FC<StepMarksSetupProps> = ({
                           placeholder={
                             isUrdu
                               ? `اختیاری عنوان (خالی چھوڑیں تو خودکار: ${meta.defaultUrduHeading})`
+                              : isSindhi
+                              ? `اختياري عنوان (خالي ڇڏيو ته خودڪار: ${meta.defaultSindhiHeading})`
                               : `Optional custom heading (leave blank for: ${meta.defaultEnglishHeading})`
                           }
                           className={`w-full rounded-md border border-slate-200 bg-slate-50/70 px-3 py-1.5 text-xs text-slate-700 focus:bg-white focus:border-sky-600 focus:outline-none ${
-                            isUrdu ? 'font-urdu-compact' : ''
+                            isUrdu ? 'font-urdu-compact' : isSindhi ? 'font-sindhi' : ''
                           }`}
                         />
                       </div>
@@ -577,7 +639,7 @@ export const StepMarksSetup: React.FC<StepMarksSetupProps> = ({
                         (m) => m.categoryGroup === group
                       ).map((m) => (
                         <option key={m.type} value={m.type}>
-                          {m.label} — {m.urduLabel}
+                          {m.label} — {isSindhi ? m.sindhiLabel : m.urduLabel}
                         </option>
                       ))}
                     </optgroup>

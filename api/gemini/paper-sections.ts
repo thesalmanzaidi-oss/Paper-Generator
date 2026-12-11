@@ -22,10 +22,16 @@ export default async function handler(req: ApiRequest, rawRes: ApiResponse) {
   if (!requirePostMethod(req, res)) return;
 
   try {
-    const { sourceText, config: paperConfig, sections } = await parseJsonBody<{
+    const {
+      sourceText,
+      config: paperConfig,
+      sections,
+      avoidPrompts,
+    } = await parseJsonBody<{
       sourceText?: string;
       config?: PaperConfig;
       sections?: Array<PaperSectionConfig & { startQuestionNumber?: number }>;
+      avoidPrompts?: string[];
     }>(req);
 
     if (
@@ -60,16 +66,31 @@ export default async function handler(req: ApiRequest, rawRes: ApiResponse) {
       return;
     }
 
+    const safeAvoid = Array.isArray(avoidPrompts)
+      ? avoidPrompts
+          .map((p) => String(p || '').trim().slice(0, 140))
+          .filter(Boolean)
+          .slice(0, 60)
+      : [];
+
+    const avoidBlock =
+      safeAvoid.length > 0
+        ? `\nDO NOT REPEAT THESE ALREADY-GENERATED QUESTIONS / WORDS / CONCEPTS FROM PREVIOUS SECTIONS:\n- ${safeAvoid.join(
+            '\n- '
+          )}\n`
+        : '';
+
     const prompt = `${rules}
 
 GENERATE THE FOLLOWING EXAM QUESTION BLOCKS (preserve every exact "blockId"):
 
 ${blockSpecs.join('\n\n')}
-
+${avoidBlock}
 IMPORTANT FORMATTING RULES:
-- Return one entry in "blocks" for every blockId listed above, in the exact same order.
-- Do NOT put "i.", "ii.", "1.", "Q1:", or "سوال نمبر" inside subItem.prompt or headingPrompt — numbering is added automatically when rendering.
-- Keep everything grounded ONLY in the SOURCE TEXT below.
+- Return one entry in "blocks" for every blockId listed above, in the exact same order, and return the EXACT requested number of "subItems" for every block.
+- Output clean, ready-to-print exam questions and answers ONLY — never include meta-commentary, self-corrections, or thinking notes in any field.
+- Do NOT put "i.", "ii.", "1.", "Q1:", "سوال نمبر", or "سوال" inside subItem.prompt or headingPrompt — numbering is added automatically when rendering.
+- Respect the subject category rules and spread questions evenly across the uploaded chapters.
 
 ${sourceBlock}`;
 
@@ -81,6 +102,8 @@ ${sourceBlock}`;
         subItems: Array<{
           prompt: string;
           answer: string;
+          orPrompt?: string;
+          orAnswer?: string;
           options?: { A: string; B: string; C: string; D: string };
           correctOption?: string;
         }>;
@@ -90,7 +113,7 @@ ${sourceBlock}`;
       routeLabel: '/api/gemini/paper-sections',
       contents: prompt,
       systemInstruction:
-        'You are a strict school exam paper generator (English & Urdu). Output valid JSON matching the schema, grounded exclusively in the provided source text.',
+        'You are a strict school exam paper generator (English, Urdu, Sindhi & General subjects). Output valid JSON matching the schema, grounded in the provided source text.',
       responseSchema: {
         type: Type.OBJECT,
         properties: {

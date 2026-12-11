@@ -58,8 +58,35 @@ function toLowerRoman(num: number): string {
   return `${ROMAN_TENS[tens]}${ROMAN_ONES[ones]}`;
 }
 
+function getShuffledColumnB(block: GeneratedQuestionBlock): Array<{ letter: string; text: string; origIndex: number }> {
+  const items = block.subItems.map((it, idx) => ({
+    text: it.answer || '',
+    origIndex: idx,
+  }));
+  const n = items.length;
+  if (n <= 1) {
+    return items.map((x, i) => ({
+      letter: String.fromCharCode(65 + i),
+      text: x.text,
+      origIndex: x.origIndex,
+    }));
+  }
+  // Deterministic cyclic/paired permutation based on block.id so Column B never mirrors Column A row-by-row
+  let seed = 0;
+  for (let i = 0; i < block.id.length; i++) {
+    seed = (seed * 31 + block.id.charCodeAt(i)) % 100000;
+  }
+  const shifted = items.map((_, i) => items[(i + 1 + (seed % (n - 1))) % n]);
+  return shifted.map((x, i) => ({
+    letter: String.fromCharCode(65 + i),
+    text: x.text,
+    origIndex: x.origIndex,
+  }));
+}
+
 function buildFallbackSectionsFromLegacy(paper: PaperData): GeneratedSection[] {
   const isUrdu = paper.meta.language === 'Urdu';
+  const isSindhi = paper.meta.language === 'Sindhi';
   const blocks: GeneratedQuestionBlock[] = [];
   let qNum = 1;
 
@@ -179,9 +206,15 @@ export const ExamPaperView: React.FC<ExamPaperViewProps> = ({
 
   const lang = paperData.meta.language;
   const isUrdu = lang === 'Urdu';
+  const isSindhi = lang === 'Sindhi';
   const bodyDir =
     paperData.meta.direction ||
-    (isUrdu ? (schoolSettings.defaultUrduRtl ? 'rtl' : 'ltr') : 'ltr');
+    (isSindhi || (isUrdu && schoolSettings.defaultUrduRtl) ? 'rtl' : 'ltr');
+  const paperFontClass = isUrdu
+    ? 'font-paper-urdu'
+    : isSindhi
+    ? 'font-paper-sindhi'
+    : 'font-paper-english';
   const labels = PAPER_LABELS[lang] || PAPER_LABELS.English;
 
   const sections: GeneratedSection[] =
@@ -507,6 +540,32 @@ export const ExamPaperView: React.FC<ExamPaperViewProps> = ({
           </div>
         )}
 
+        {/* Validation Pass Summary (if auto-fixes or warnings exist) */}
+        {!isPreviewMode &&
+          Array.isArray(paperData.validationIssues) &&
+          paperData.validationIssues.length > 0 && (
+            <div className="no-print bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-xs text-slate-700 space-y-1">
+              <div className="font-semibold text-slate-900">
+                Paper Quality Check ({paperData.validationIssues.length}{' '}
+                {paperData.validationIssues.length === 1 ? 'note' : 'notes'})
+              </div>
+              <ul className="list-disc ps-5 space-y-0.5">
+                {paperData.validationIssues.map((issue) => (
+                  <li
+                    key={issue.id}
+                    className={
+                      issue.severity === 'warning'
+                        ? 'text-amber-800 font-medium'
+                        : 'text-slate-600'
+                    }
+                  >
+                    {issue.message}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
         {/* Printable A4 Exam Sheet */}
         <article
           ref={paperRef}
@@ -694,9 +753,7 @@ export const ExamPaperView: React.FC<ExamPaperViewProps> = ({
             {/* Subject Name Centered & Bold + Thin Double Horizontal Line */}
             <div className="mt-4 mb-2 text-center">
               <h2
-                className={`text-lg sm:text-2xl font-bold text-slate-950 ${
-                  isUrdu ? 'font-paper-urdu' : 'font-paper-english'
-                }`}
+                className={`text-lg sm:text-2xl font-bold text-slate-950 ${paperFontClass}`}
               >
                 {paperData.meta.subject}
               </h2>
@@ -705,12 +762,7 @@ export const ExamPaperView: React.FC<ExamPaperViewProps> = ({
           </header>
 
           {/* PAPER SECTIONS & QUESTIONS */}
-          <div
-            dir={bodyDir}
-            className={`space-y-8 ${
-              isUrdu ? 'font-paper-urdu' : 'font-paper-english'
-            }`}
-          >
+          <div dir={bodyDir} className={`space-y-8 ${paperFontClass}`}>
             {sections.map((section) => (
               <section key={section.id} className="space-y-5">
                 {/* Centered, Bold, Underlined Section Heading */}
@@ -764,12 +816,16 @@ export const ExamPaperView: React.FC<ExamPaperViewProps> = ({
 
                     const qPrefix = isUrdu
                       ? `سوال نمبر ${block.questionNumber}:`
+                      : isSindhi
+                      ? `سوال ${block.questionNumber}:`
                       : `Q${block.questionNumber}:`;
 
                     const lineLimitText =
                       block.lineLimit && block.lineLimit > 0
                         ? isUrdu
                           ? ` (${block.lineLimit} سطریں)`
+                          : isSindhi
+                          ? ` (${block.lineLimit} سٽون)`
                           : ` (${block.lineLimit} lines)`
                         : '';
 
@@ -1042,8 +1098,65 @@ export const ExamPaperView: React.FC<ExamPaperViewProps> = ({
                               </div>
                             )}
 
+                            {/* Match the Columns Table */}
+                            {block.type === 'matchColumns' && block.subItems.length > 0 && (
+                              <div className="mt-3 ps-4 sm:ps-8">
+                                {(() => {
+                                  const colB = getShuffledColumnB(block);
+                                  const colALabel = isUrdu
+                                    ? 'کالم (الف)'
+                                    : isSindhi
+                                    ? 'ڪالم (الف)'
+                                    : 'Column A';
+                                  const colBLabel = isUrdu
+                                    ? 'کالم (ب)'
+                                    : isSindhi
+                                    ? 'ڪالم (ب)'
+                                    : 'Column B';
+                                  return (
+                                    <table className="w-full border-collapse text-xs sm:text-sm">
+                                      <thead>
+                                        <tr>
+                                          <th className="border border-slate-800 px-3 py-1.5 text-start font-bold bg-slate-50 w-1/2">
+                                            {colALabel}
+                                          </th>
+                                          <th className="border border-slate-800 px-3 py-1.5 text-start font-bold bg-slate-50 w-1/2">
+                                            {colBLabel}
+                                          </th>
+                                        </tr>
+                                      </thead>
+                                      <tbody>
+                                        {block.subItems.map((item, itemIdx) => (
+                                          <tr key={item.id || itemIdx}>
+                                            <td className="border border-slate-800 px-3 py-1.5">
+                                              <span
+                                                dir="ltr"
+                                                className="font-paper-english font-semibold me-2"
+                                              >
+                                                {toLowerRoman(itemIdx + 1)}.
+                                              </span>
+                                              {item.prompt}
+                                            </td>
+                                            <td className="border border-slate-800 px-3 py-1.5">
+                                              <span
+                                                dir="ltr"
+                                                className="font-paper-english font-semibold me-2"
+                                              >
+                                                ({colB[itemIdx]?.letter})
+                                              </span>
+                                              {colB[itemIdx]?.text}
+                                            </td>
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
+                                  );
+                                })()}
+                              </div>
+                            )}
+
                             {/* Sub-items with Roman Numerals (i., ii., iii., ...) */}
-                            {block.subItems.length > 0 && (
+                            {block.type !== 'matchColumns' && block.subItems.length > 0 && (
                               <ol className="mt-2.5 space-y-2 ps-6 sm:ps-9">
                                 {block.subItems.map((item, itemIdx) => (
                                   <li
@@ -1058,9 +1171,17 @@ export const ExamPaperView: React.FC<ExamPaperViewProps> = ({
                                         >
                                           {toLowerRoman(itemIdx + 1)}.
                                         </span>
-                                        <span className="flex-1">
-                                          {item.prompt}
-                                        </span>
+                                        <div className="flex-1 space-y-1">
+                                          <div>{item.prompt}</div>
+                                          {item.orPrompt && (
+                                            <div className="space-y-1">
+                                              <div className="text-xs font-bold uppercase tracking-wider text-slate-700 ps-4">
+                                                {isUrdu || isSindhi ? 'یا (OR)' : 'OR'}
+                                              </div>
+                                              <div>{item.orPrompt}</div>
+                                            </div>
+                                          )}
+                                        </div>
                                       </div>
 
                                       {block.type === 'trueFalse' && (
@@ -1111,9 +1232,7 @@ export const ExamPaperView: React.FC<ExamPaperViewProps> = ({
           {showAnswerKey && (
             <section
               dir={bodyDir}
-              className={`page-break-before mt-10 pt-6 border-t-2 border-dashed border-slate-400 ${
-                isUrdu ? 'font-paper-urdu' : 'font-paper-english'
-              }`}
+              className={`page-break-before mt-10 pt-6 border-t-2 border-dashed border-slate-400 ${paperFontClass}`}
             >
               <h3 className="text-lg font-bold text-slate-950 mb-5 underline underline-offset-4">
                 {labels.answerKeyTitle}
@@ -1134,6 +1253,8 @@ export const ExamPaperView: React.FC<ExamPaperViewProps> = ({
                         <div className="font-bold text-sm text-slate-900">
                           {isUrdu
                             ? `سوال نمبر ${block.questionNumber}:`
+                            : isSindhi
+                            ? `سوال ${block.questionNumber}:`
                             : `Q${block.questionNumber}:`}{' '}
                           {block.headingPrompt}{' '}
                           <span dir="ltr" className="font-mono-tabular">
@@ -1157,7 +1278,7 @@ export const ExamPaperView: React.FC<ExamPaperViewProps> = ({
                                 >
                                   {toLowerRoman(i + 1)}.
                                 </span>
-                                <div>
+                                <div className="space-y-0.5">
                                   {block.type === 'mcqs' ? (
                                     <span>
                                       <strong dir="ltr">
@@ -1170,12 +1291,20 @@ export const ExamPaperView: React.FC<ExamPaperViewProps> = ({
                                         : ''}
                                     </span>
                                   ) : (
-                                    <span>
-                                      <strong className="me-1.5">
-                                        {item.prompt}
-                                      </strong>{' '}
-                                      — {item.answer}
-                                    </span>
+                                    <div>
+                                      <span>
+                                        <strong className="me-1.5">
+                                          {item.prompt}
+                                        </strong>{' '}
+                                        — {item.answer}
+                                      </span>
+                                      {item.orPrompt && (
+                                        <div className="text-slate-700 ps-2">
+                                          <strong>OR: {item.orPrompt}</strong> —{' '}
+                                          {item.orAnswer || ''}
+                                        </div>
+                                      )}
+                                    </div>
                                   )}
                                 </div>
                               </div>

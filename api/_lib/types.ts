@@ -1,6 +1,16 @@
 export type PaperType = 'Objective only' | 'Subjective only' | 'Both';
 export type DifficultyLevel = 'Easy' | 'Medium' | 'Hard' | 'Mixed';
-export type PaperLanguage = 'English' | 'Urdu' | 'Roman Urdu';
+export type PaperLanguage = 'English' | 'Urdu' | 'Sindhi' | 'Roman Urdu' | 'Other';
+export type SubjectCategory = 'linguistic' | 'general';
+
+export type DetectedContentType =
+  | 'prose lesson'
+  | 'poem'
+  | 'grammar'
+  | 'exercises'
+  | 'science concepts'
+  | 'numerical problems'
+  | 'mixed';
 
 export type ExamTermOption =
   | 'Mid-Term'
@@ -24,11 +34,19 @@ export type QuestionBlockType =
   | 'sentenceTypes'
   | 'wordMeanings'
   | 'centralIdea'
+  | 'synonymsAntonyms'
+  | 'translation'
+  | 'tensesGrammar'
+  | 'composition'
   | 'shortQuestions'
   | 'longQuestions'
   | 'mcqs'
   | 'fillInTheBlanks'
-  | 'trueFalse';
+  | 'trueFalse'
+  | 'matchColumns'
+  | 'numericalProblems'
+  | 'scienceReasons'
+  | 'referenceContext';
 
 export interface MarksBox {
   hw: number;
@@ -43,6 +61,7 @@ export interface QuestionBlockConfig {
   customHeading?: string;
   itemCount: number;
   attemptCount?: number;
+  hasOrChoice?: boolean;
   totalMarks: number;
   lineLimit?: number;
 }
@@ -55,6 +74,9 @@ export interface PaperSectionConfig {
 
 export interface PaperConfig {
   paperType: PaperType;
+  category?: SubjectCategory;
+  contentType?: DetectedContentType;
+  grammarOnlyFromFile?: boolean;
   schoolName: string;
   schoolLogoDataUrl?: string;
   examTerm: ExamTermOption;

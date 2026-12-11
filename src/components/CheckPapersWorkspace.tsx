@@ -663,7 +663,11 @@ export const CheckPapersWorkspace: React.FC<CheckPapersWorkspaceProps> = ({
                 </button>
               </div>
               <p className="text-xs text-slate-500 pt-0.5">
-                {paper.meta.schoolName} · {paper.meta.chapters} · Objective {objectiveMax} Marks · Subjective {subjectiveMax} Marks
+                {paper.meta.schoolName} · {paper.meta.chapters} ·{' '}
+                {paper.meta.category === 'linguistic'
+                  ? 'Linguistic (graded on content, language accuracy & completeness)'
+                  : 'General Subject (graded on key points & factual/numerical accuracy)'}{' '}
+                · Objective {objectiveMax} Marks · Subjective {subjectiveMax} Marks
               </p>
             </div>
 
@@ -1036,8 +1040,9 @@ export const CheckPapersWorkspace: React.FC<CheckPapersWorkspaceProps> = ({
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   {objectiveEvaluation.tfEntries.map((entry, idx) => {
                     const isUrdu = paper.meta.language === 'Urdu';
-                    const optTrue = isUrdu ? 'صحیح' : 'True';
-                    const optFalse = isUrdu ? 'غلط' : 'False';
+                    const isSindhi = paper.meta.language === 'Sindhi';
+                    const optTrue = isUrdu ? 'صحیح' : isSindhi ? 'صحيح' : 'True';
+                    const optFalse = isUrdu || isSindhi ? 'غلط' : 'False';
                     const rowTone = objGraded
                       ? entry.isCorrect
                         ? 'bg-emerald-50/70 border-emerald-300'
@@ -1214,7 +1219,7 @@ export const CheckPapersWorkspace: React.FC<CheckPapersWorkspaceProps> = ({
                     Student Answer Sheet Pages ({subjPages.length})
                   </span>
                   <span className="block text-xs text-slate-500">
-                    Supports JPG, PNG, WebP photos and multi-page PDFs (English, Urdu, or Roman Urdu).
+                    Supports JPG, PNG, WebP photos and multi-page PDFs (English, Urdu, Sindhi, or Roman Urdu).
                   </span>
                 </div>
 

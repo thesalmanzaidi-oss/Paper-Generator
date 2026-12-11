@@ -64,14 +64,23 @@ Official Answer Key: ${t.answerKey}`
     const langNote =
       meta.language === 'Urdu'
         ? 'The student answers may be written in Urdu script (اردو). Transcribe Urdu handwriting accurately in proper Unicode Urdu script, and write the one-line grading reason in clear Urdu or simple English.'
+        : meta.language === 'Sindhi'
+        ? 'The student answers may be written in Sindhi script (سنڌي). Transcribe Sindhi handwriting accurately in proper Unicode Sindhi script, and write the one-line grading reason in clear Sindhi or simple English.'
         : meta.language === 'Roman Urdu'
         ? 'The student answers may be written in Roman Urdu or English. Transcribe accurately and provide a clear one-line grading reason.'
         : 'Transcribe student answers accurately in English and provide a clear one-line grading reason.';
 
+    const category = meta.category || 'general';
+    const categoryGradingRule =
+      category === 'linguistic'
+        ? 'GRADING FOCUS (LINGUISTIC SUBJECT): Evaluate content relevance, language & grammar/spelling accuracy, and completeness of expression.'
+        : 'GRADING FOCUS (GENERAL SUBJECT): Evaluate key factual points, scientific/conceptual accuracy, and step-by-step numerical/calculation accuracy (even if written in Urdu or Sindhi).';
+
     parts.push({
       text: `You are grading a student's subjective exam answer sheet (${safePages.length} page(s) shown in order Page 1..${safePages.length}).
-Subject: ${meta.subject} | Class: ${meta.className} | Paper Language: ${meta.language}
+Subject: ${meta.subject} | Category: ${category} | Class: ${meta.className} | Paper Language: ${meta.language}
 ${langNote}
+${categoryGradingRule}
 
 INSTRUCTIONS:
 1. Extract Student Name and Roll Number if written on the sheet (else "").
@@ -81,7 +90,7 @@ INSTRUCTIONS:
 3. For each attempted question:
    - extractedAnswer: Accurate transcription of the student's written answer.
    - marksObtained: Grade fairly against the Official Answer Key. Partial marks (e.g., 0.5 steps) are allowed, NEVER below 0 and NEVER above Max Marks.
-   - reason: A concise one-line explanation stating which key points were covered or missed.
+   - reason: A concise one-line explanation stating which key points (or language/step accuracy) were covered or missed.
    - confidence: Set to "low" if handwriting is unclear/hard to read, question numbering is ambiguous, or the answer is blank/incomplete; otherwise "high".
    - pageIndex: 1-based page number (1 to ${safePages.length}) where this answer appears.
 

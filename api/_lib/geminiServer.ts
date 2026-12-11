@@ -29,6 +29,13 @@ export const MODEL_CANDIDATES = [
   'gemini-4-hydrogen',
 ] as const;
 
+export const MODEL_LITE_CANDIDATES = [
+  'gemini-2.5-flash-lite',
+  'gemini-3.5-flash-lite',
+  'gemini-4-hydrogen',
+  'gemini-2.5-flash',
+] as const;
+
 export function getThinkingConfigForModel(model: string): {
   thinkingConfig?: { thinkingLevel: ThinkingLevel };
 } {
@@ -384,14 +391,15 @@ export function toFriendlyServerError(err: unknown): {
 
 export async function runWithServerRetry<T>(
   routeLabel: string,
-  fn: (ai: GoogleGenAI, model: string) => Promise<T>
+  fn: (ai: GoogleGenAI, model: string) => Promise<T>,
+  modelCandidates: readonly string[] = MODEL_CANDIDATES
 ): Promise<T> {
   assertNotInCooldown();
   const ai = getServerGeminiClient();
   let lastError: unknown;
 
-  for (let modelIdx = 0; modelIdx < MODEL_CANDIDATES.length; modelIdx++) {
-    const model = MODEL_CANDIDATES[modelIdx];
+  for (let modelIdx = 0; modelIdx < modelCandidates.length; modelIdx++) {
+    const model = modelCandidates[modelIdx];
 
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
@@ -447,21 +455,26 @@ export async function callGeminiJsonServer<T>(options: {
   contents: string | { parts: Part[] };
   systemInstruction: string;
   responseSchema: Schema;
+  modelCandidates?: readonly string[];
 }): Promise<T> {
-  return runWithServerRetry(options.routeLabel, async (ai, model) => {
-    const response = await ai.models.generateContent({
-      model,
-      contents: options.contents,
-      config: {
-        systemInstruction: options.systemInstruction,
-        responseMimeType: 'application/json',
-        responseSchema: options.responseSchema,
-        ...getThinkingConfigForModel(model),
-      },
-    });
+  return runWithServerRetry(
+    options.routeLabel,
+    async (ai, model) => {
+      const response = await ai.models.generateContent({
+        model,
+        contents: options.contents,
+        config: {
+          systemInstruction: options.systemInstruction,
+          responseMimeType: 'application/json',
+          responseSchema: options.responseSchema,
+          ...getThinkingConfigForModel(model),
+        },
+      });
 
-    return extractAndParseJson<T>(response.text);
-  });
+      return extractAndParseJson<T>(response.text);
+    },
+    options.modelCandidates
+  );
 }
 
 export function sendError(
@@ -489,10 +502,16 @@ export function sendError(
 
 export function getLanguageInstruction(language: PaperConfig['language']): string {
   if (language === 'Urdu') {
-    return 'Write EVERY question, MCQ option (A, B, C, D), True/False answer ("صحیح" or "غلط"), and answer key in proper Urdu script (اردو). Do not use English except for unavoidable scientific symbols or numbers.';
+    return 'Write EVERY question, MCQ option (A, B, C, D), True/False answer ("صحیح" or "غلط"), and answer key in proper Unicode Urdu script (اردو). Do not use English except for unavoidable scientific symbols or numbers.';
+  }
+  if (language === 'Sindhi') {
+    return 'Write EVERY question, MCQ option (A, B, C, D), True/False answer ("صحيح" or "غلط"), and answer key in proper Unicode Sindhi script (سنڌي). Use natural Sindhi academic phrasing and do not mix Urdu or English unless unavoidable scientific symbols.';
   }
   if (language === 'Roman Urdu') {
     return 'Write EVERY question, MCQ option, True/False answer, and answer key in natural Roman Urdu (Urdu written using the English alphabet).';
+  }
+  if (language === 'Other') {
+    return 'Write EVERY question, option, and answer key in the exact primary language of the SOURCE TEXT.';
   }
   return 'Write EVERY question, MCQ option, True/False answer, and answer key in clear, standard academic English.';
 }
@@ -536,14 +555,57 @@ export function buildBasePromptHeader(
   config: PaperConfig,
   sourceText: string
 ): { rules: string; sourceBlock: string } {
+  const category = config.category || 'general';
+  const subjectName = String(config.subject || '');
+  const subjectLower = subjectName.toLowerCase();
+  const isMath =
+    subjectLower.includes('math') ||
+    subjectLower.includes('algebra') ||
+    subjectLower.includes('geometry') ||
+    subjectLower.includes('حساب') ||
+    subjectLower.includes('ریاضی') ||
+    subjectLower.includes('رياضي');
+  const isScience =
+    subjectLower.includes('science') ||
+    subjectLower.includes('biology') ||
+    subjectLower.includes('physics') ||
+    subjectLower.includes('chemistry') ||
+    subjectLower.includes('سائنس');
+
+  const categoryRule =
+    category === 'linguistic'
+      ? config.grammarOnlyFromFile
+        ? `CATEGORY RULE (LINGUISTIC — STRICT FILE MODE):
+- Comprehension passages, poems, literature/lesson questions, AND grammar/composition items MUST come strictly from words, sentences, and topics in the SOURCE TEXT below. Do not invent unrelated outside material.`
+        : `CATEGORY RULE (LINGUISTIC — BALANCED LANGUAGE & LITERATURE):
+- Comprehension passages, poems, word meanings, and all literature/lesson questions MUST come ONLY from the uploaded SOURCE TEXT.
+- Grammar and composition items (tenses, parts of speech, proverbs, plurals, synonyms/antonyms, letters, applications, essays) may use standard Class "${String(
+            config.className || ''
+          )}" level items, while strongly preferring vocabulary, idioms, and sentences drawn from the uploaded lessons.`
+      : `CATEGORY RULE (GENERAL SUBJECT — STRICT SOURCE GROUNDING):
+- Every single question, definition, reason, calculation, option, and answer MUST come ONLY from the SOURCE TEXT provided below.
+- DO NOT invent outside facts or use external trivia not present in the SOURCE TEXT.${
+          isMath
+            ? '\n- MATH RULE: Include step-by-step worked solutions and final units/answers inside the "answer" field of every problem.'
+            : ''
+        }${
+          isScience
+            ? '\n- SCIENCE RULE: Emphasize precise definitions, "Why / Give reason" questions, clear differences/comparisons, and text-described diagram/labeling prompts grounded in the chapters.'
+            : ''
+        }`;
+
   const rules = `You are an experienced school teacher and examiner creating an official exam paper.
 
-STRICT GROUNDING RULE (MANDATORY):
-- Generate every question, option, and answer ONLY from the SOURCE TEXT provided below.
-- DO NOT invent facts or use outside knowledge that is not explicitly present in the SOURCE TEXT.
-- Make questions clear, non-repetitive, and tailored for Class "${String(
+${categoryRule}
+
+CHAPTER COVERAGE & CLASS-LEVEL RULES:
+- Spread questions evenly across ALL chapters/files/topics in the SOURCE TEXT — never cluster all questions from only one paragraph.
+- Avoid repeating the same question, vocabulary word, or concept across items or sections.
+- Match vocabulary, cognitive depth, and question phrasing strictly to Class "${String(
     config.className || ''
-  )}", Subject "${String(config.subject || '')}".
+  )}", Subject "${subjectName}"${
+    config.chapters ? `, Chapters "${String(config.chapters)}"` : ''
+  }.
 - Difficulty level: ${String(config.difficulty || 'Mixed')}.
 - Language: ${String(config.language || 'English')}. ${getLanguageInstruction(
     config.language
@@ -665,6 +727,8 @@ export const GENERATED_SUB_ITEM_SCHEMA: Schema = {
   properties: {
     prompt: { type: Type.STRING },
     answer: { type: Type.STRING },
+    orPrompt: { type: Type.STRING },
+    orAnswer: { type: Type.STRING },
     options: {
       type: Type.OBJECT,
       properties: {
@@ -698,6 +762,7 @@ export function describeBlockSpec(
   language: PaperConfig['language']
 ): string {
   const isUrdu = language === 'Urdu';
+  const isSindhi = language === 'Sindhi';
   const count = Math.max(1, Number(block.itemCount) || 1);
   const attempt = block.attemptCount
     ? Math.min(count, Math.max(1, Number(block.attemptCount)))
@@ -707,26 +772,40 @@ export function describeBlockSpec(
     ? `Use this exact headingPrompt (in ${language}): "${customHint}"`
     : isUrdu
     ? `Write a clear, formal Urdu exam headingPrompt for this question (do NOT include "سوال نمبر X:" prefix — the UI prepends it automatically).`
+    : isSindhi
+    ? `Write a clear, formal Sindhi (سنڌي) exam headingPrompt for this question (do NOT include "سوال X:" prefix — the UI prepends it automatically).`
     : `Write a clear formal exam headingPrompt in ${language} (do NOT include "Q1:" prefix — the UI prepends it automatically).`;
 
+  const orChoiceNote = block.hasOrChoice
+    ? ` INTERNAL CHOICE ("OR"): Return EXACTLY ${count} items in "subItems". For EVERY item, you MUST provide BOTH "orPrompt" (a distinct alternative question of equal marks) AND "orAnswer" (its complete model answer) so each item prints as "Part A OR Part B".`
+    : '';
+
   const typeRules: Record<QuestionBlockType, string> = {
-    comprehension: `Type: COMPREHENSION PASSAGE (تفہیم). Pick/adapt a cohesive 6-10 sentence passage directly from SOURCE TEXT and put it in "passage". Then create EXACTLY ${count} comprehension sub-questions in "subItems" based strictly on that passage, with concise answers in "answer".`,
+    comprehension: `Type: COMPREHENSION PASSAGE (تفہیم / تفھيم). Pick/adapt a cohesive 6-10 sentence passage directly from SOURCE TEXT and put it in "passage". Then create EXACTLY ${count} comprehension sub-questions in "subItems" based strictly on that passage, with concise answers in "answer".`,
     makeSentences: `Type: MAKE SENTENCES (جملے بنائیں). Pick EXACTLY ${count} meaningful words, idioms, or phrases from SOURCE TEXT. Put ONLY the word/phrase in each subItem's "prompt", and put an example sentence using it in "answer".`,
-    proverbs: `Type: PROVERBS COMPLETE & MEANING (ضرب الامثال). Pick EXACTLY ${count} proverbs/sayings from SOURCE TEXT (or well-known proverbs explicitly appearing/referenced in the lesson). Put the incomplete proverb with "________" for the missing half in "prompt", and put the complete proverb + its meaning in "answer".`,
-    plurals: `Type: PLURALS & PLURAL-OF-PLURALS (جمع اور جمع الجمع). Pick EXACTLY ${count} singular nouns/words from SOURCE TEXT that have standard plural & plural-of-plurals forms. Put ONLY the singular word in "prompt", and put "جمع: ... | جمع الجمع: ..." (or plural + plural-of-plural) in "answer".`,
-    sentenceTypes: `Type: POSITIVE, NEGATIVE & INTERROGATIVE SENTENCES (فعلِ مثبت، منفی، سوالیہ). Create EXACTLY ${count} items grounded in SOURCE TEXT. Each subItem's "prompt" gives a sentence or verb/subject cue from the text to convert/illustrate in all 3 forms (مثبت، منفی، سوالیہ / Positive, Negative, Interrogative), and "answer" provides the 3 complete sentences.`,
+    proverbs: `Type: PROVERBS COMPLETE & MEANING (ضرب الامثال / پهاڪا). Pick EXACTLY ${count} proverbs/sayings from SOURCE TEXT (or standard class-level proverbs if allowed). Put the incomplete proverb with "________" for the missing half in "prompt", and put the complete proverb + its meaning in "answer".`,
+    plurals: `Type: PLURALS & PLURAL-OF-PLURALS (جمع اور جمع الجمع). Pick EXACTLY ${count} singular nouns/words from SOURCE TEXT. Put ONLY the singular word in "prompt", and put the plural & plural-of-plurals in "answer".`,
+    sentenceTypes: `Type: POSITIVE, NEGATIVE & INTERROGATIVE SENTENCES (فعلِ مثبت، منفی، سوالیہ). Create EXACTLY ${count} items grounded in SOURCE TEXT. Each subItem's "prompt" gives a sentence/cue to convert into Positive, Negative, and Interrogative forms, and "answer" provides the 3 complete sentences.`,
+    synonymsAntonyms: `Type: SYNONYMS & ANTONYMS (مترادف و متضاد / هم معنيٰ ۽ ضد). Pick EXACTLY ${count} vocabulary words (preferring SOURCE TEXT). Put ONLY the word in "prompt", and put "Synonym / Antonym" (or مترادف / متضاد) clearly in "answer".`,
+    translation: `Type: TRANSLATION (ترجمہ / ترجمو). Create EXACTLY ${count} sentences or short excerpts from SOURCE TEXT to translate accurately, with the target translation in "answer".`,
+    tensesGrammar: `Type: TENSES & PARTS OF SPEECH / GRAMMAR. Create EXACTLY ${count} grammar questions (e.g., identify parts of speech, change tense, or correct sentence structure, preferring sentences/words from SOURCE TEXT) in "prompt" and the exact grammatical answer in "answer".`,
+    composition: `Type: LETTER / APPLICATION / ESSAY COMPOSITION. Create EXACTLY ${count} age-appropriate composition prompts (preferring themes from SOURCE TEXT; students attempt ${attempt}). Put the topic/prompt in "prompt" and a key outline/points in "answer".${orChoiceNote}`,
     wordMeanings: `Type: WORD MEANINGS (الفاظ کے معانی). Pick EXACTLY ${count} important vocabulary words from SOURCE TEXT. Put ONLY the word in "prompt", and its contextual meaning from SOURCE TEXT in "answer".`,
     centralIdea: `Type: CENTRAL IDEA OF POEM / LESSON (نظم کا مرکزی خیال). Leave "subItems" as an empty array []. Write a clear question instruction in "headingPrompt" naming the poem/lesson from SOURCE TEXT, and write the complete model central idea answer in "modelAnswer" strictly from SOURCE TEXT.`,
-    shortQuestions: `Type: SHORT QUESTIONS. Create EXACTLY ${count} short questions strictly from SOURCE TEXT (students will attempt ${attempt} out of ${count}; mention the choice instruction naturally in "headingPrompt"). Put each question in subItem "prompt" and a concise 2-3 sentence model answer in "answer".`,
-    longQuestions: `Type: LONG QUESTIONS. Create EXACTLY ${count} detailed long questions strictly from SOURCE TEXT (students will attempt ${attempt} out of ${count}; mention the choice instruction naturally in "headingPrompt"). Put each question in subItem "prompt" and a structured rubric/model answer in "answer".`,
+    shortQuestions: `Type: SHORT QUESTIONS. Create EXACTLY ${count} short questions strictly from SOURCE TEXT (students will attempt ${attempt} out of ${count}; mention the choice instruction naturally in "headingPrompt"). Put each question in subItem "prompt" and a concise 2-3 sentence model answer in "answer".${orChoiceNote}`,
+    longQuestions: `Type: LONG QUESTIONS. Create EXACTLY ${count} detailed long questions strictly from SOURCE TEXT (students will attempt ${attempt} out of ${count}; mention the choice instruction naturally in "headingPrompt"). Put each question in subItem "prompt" and a structured rubric/model answer in "answer".${orChoiceNote}`,
     mcqs: `Type: MCQs. Create EXACTLY ${count} Multiple Choice Questions strictly from SOURCE TEXT. Put each stem in "prompt", 4 distinct options in "options" ({A, B, C, D}), the single letter in "correctOption", and also put that letter in "answer".`,
     fillInTheBlanks: `Type: FILL IN THE BLANKS. Create EXACTLY ${count} fill-in-the-blank sentences strictly from SOURCE TEXT using "_____" for the blank in "prompt", and the exact missing word/phrase in "answer".`,
     trueFalse: `Type: TRUE / FALSE. Create EXACTLY ${count} True/False statements strictly from SOURCE TEXT in "prompt", and ${
-      isUrdu ? '"صحیح" or "غلط"' : '"True" or "False"'
+      isUrdu ? '"صحیح" or "غلط"' : isSindhi ? '"صحيح" or "غلط"' : '"True" or "False"'
     } in "answer".`,
+    matchColumns: `Type: MATCH THE COLUMNS (Column A & Column B). Create EXACTLY ${count} matching pairs strictly from SOURCE TEXT. Put the Column A term/phrase in "prompt" and its exact matching Column B statement/definition in "answer" (the UI formats them as shuffled Column A and Column B!).`,
+    numericalProblems: `Type: NUMERICAL / PROBLEM-SOLVING QUESTIONS. Create EXACTLY ${count} calculation/problem-solving questions strictly from SOURCE TEXT (students attempt ${attempt}). Put the full problem statement with given values in "prompt", and put clear step-by-step working + final answer with units in "answer".${orChoiceNote}`,
+    scienceReasons: `Type: SCIENCE DEFINITIONS, REASONS ("WHY"), DIFFERENCES & DIAGRAM-BASED QUESTIONS. Create EXACTLY ${count} conceptual questions strictly from SOURCE TEXT (students attempt ${attempt}). Include clear definitions, "Give scientific reason why...", differences/comparisons, or text-described labeling questions in "prompt", and concise key points in "answer".${orChoiceNote}`,
+    referenceContext: `Type: REFERENCE TO CONTEXT / MAP / SOURCE-BASED QUESTIONS. Create EXACTLY ${count} questions strictly from SOURCE TEXT referencing a lesson event, quote, historical/Islamiyat reference, or map feature mentioned in the text, with model answers in "answer".${orChoiceNote}`,
   };
 
   return `BLOCK [blockId="${block.id}", Section="${sectionTitle}", Question #${qNum}, Marks=${block.totalMarks}]:
 ${headingDirective}
-${typeRules[block.type]}`;
+${typeRules[block.type] || typeRules.shortQuestions}`;
 }

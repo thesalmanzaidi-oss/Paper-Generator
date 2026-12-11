@@ -50,6 +50,12 @@
   line-height: 2.25;
 }
 
+.font-sindhi,
+.font-paper-sindhi {
+  font-family: 'Noto Naskh Arabic', Tahoma, sans-serif;
+  line-height: 2.0;
+}
+
 .paper-double-line {
   border-top: 1.5px solid #0f172a;
   border-bottom: 1.5px solid #0f172a;

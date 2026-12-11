@@ -1,6 +1,7 @@
 import {
   calculateMarksBreakdown,
   roundScore,
+  suggestLineLimitForMarks,
   syncLegacyCountsFromSections,
   type FillBlankQuestion,
   type GeneratedQuestionBlock,
@@ -8,10 +9,14 @@ import {
   type McqQuestion,
   type PaperConfig,
   type PaperData,
+  type PaperLanguage,
   type PaperSectionConfig,
+  type PaperValidationIssue,
   type QuestionBlockConfig,
   type QuestionCategory,
   type SheetPageImage,
+  type SubjectCategory,
+  type SubjectDetectionResult,
   type SubjectiveGradeEntry,
   type SubjectiveQuestion,
   type TrueFalseQuestion,
@@ -318,10 +323,123 @@ interface RawGeneratedBlock {
   subItems?: Array<{
     prompt: string;
     answer: string;
+    orPrompt?: string;
+    orAnswer?: string;
     options?: { A: string; B: string; C: string; D: string };
     correctOption?: string;
   }>;
   modelAnswer?: string;
+}
+
+const DETECT_CACHE_KEY = 'apg_detect_cache_v1';
+const memoryDetectCache = new Map<string, SubjectDetectionResult>();
+
+function computeDetectFingerprint(
+  files: Array<{ fileName: string; snippet: string }>
+): string {
+  const raw = files
+    .map((f) => `${f.fileName}::${f.snippet.slice(0, 3000)}`)
+    .join('\n---\n');
+  let hash = 2166136261;
+  for (let i = 0; i < raw.length; i++) {
+    hash ^= raw.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `fp_${(hash >>> 0).toString(36)}_${raw.length}`;
+}
+
+function readLocalDetectCache(fp: string): SubjectDetectionResult | null {
+  if (memoryDetectCache.has(fp)) {
+    return memoryDetectCache.get(fp) || null;
+  }
+  try {
+    const raw = localStorage.getItem(DETECT_CACHE_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, SubjectDetectionResult>;
+    if (map && map[fp]) {
+      memoryDetectCache.set(fp, map[fp]);
+      return map[fp];
+    }
+  } catch {
+    // ignore cache read error
+  }
+  return null;
+}
+
+function writeLocalDetectCache(fp: string, result: SubjectDetectionResult): void {
+  memoryDetectCache.set(fp, result);
+  try {
+    const raw = localStorage.getItem(DETECT_CACHE_KEY);
+    const map: Record<string, SubjectDetectionResult> = raw ? JSON.parse(raw) : {};
+    const keys = Object.keys(map);
+    if (keys.length >= 20) {
+      delete map[keys[0]];
+    }
+    map[fp] = result;
+    localStorage.setItem(DETECT_CACHE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export async function detectSubjectFromFiles(
+  files: Array<{ fileId?: string; fileName: string; content: string }>,
+  forceRefresh = false
+): Promise<SubjectDetectionResult> {
+  const snippets = files
+    .map((f) => ({
+      fileId: f.fileId,
+      fileName: f.fileName,
+      snippet: f.content.trim().slice(0, 3000),
+    }))
+    .filter((f) => f.snippet.length > 0);
+
+  if (snippets.length === 0) {
+    throw new Error('No readable text available to detect subject.');
+  }
+
+  const fingerprint = computeDetectFingerprint(snippets);
+  if (!forceRefresh) {
+    const cached = readLocalDetectCache(fingerprint);
+    if (cached) {
+      return {
+        ...cached,
+        fileDetections: cached.fileDetections?.map((fd, idx) => ({
+          ...fd,
+          fileId: snippets[idx]?.fileId || fd.fileId,
+        })),
+      };
+    }
+  }
+
+  const detected = await postApiJson<SubjectDetectionResult>(
+    '/api/gemini/detect-subject',
+    { files: snippets }
+  );
+
+  writeLocalDetectCache(fingerprint, detected);
+  return detected;
+}
+
+export interface LearnedPatternResult {
+  profileName: string;
+  category: SubjectCategory;
+  language: PaperLanguage;
+  subjectHint: string;
+  defaultTotalMarks: number;
+  defaultTimeAllowed: string;
+  summary: string;
+  sections: PaperSectionConfig[];
+}
+
+export async function learnPatternFromSampleText(
+  sampleText: string,
+  fileName: string
+): Promise<LearnedPatternResult> {
+  return postApiJson<LearnedPatternResult>('/api/gemini/learn-pattern', {
+    sampleText,
+    fileName,
+  });
 }
 
 export function syncPaperLegacyCollections(
@@ -379,7 +497,7 @@ export function syncPaperLegacyCollections(
             marks: eachMark,
           });
         });
-      } else if (blk.type === 'shortQuestions') {
+      } else if (blk.type === 'shortQuestions' || blk.type === 'scienceReasons') {
         const denom = Math.max(1, blk.attemptCount || blk.subItems.length);
         const eachMark = roundScore(blk.totalMarks / denom);
         blk.subItems.forEach((item, i) => {
@@ -390,14 +508,21 @@ export function syncPaperLegacyCollections(
             marks: eachMark,
           });
         });
-      } else if (blk.type === 'longQuestions') {
+      } else if (
+        blk.type === 'longQuestions' ||
+        blk.type === 'numericalProblems' ||
+        blk.type === 'referenceContext' ||
+        blk.type === 'composition'
+      ) {
         const denom = Math.max(1, blk.attemptCount || blk.subItems.length);
         const eachMark = roundScore(blk.totalMarks / denom);
         blk.subItems.forEach((item, i) => {
           longQuestions.push({
             id: item.id || `${blk.id}-lq-${i}`,
-            question: item.prompt,
-            answer: item.answer,
+            question: item.orPrompt ? `${item.prompt} OR ${item.orPrompt}` : item.prompt,
+            answer: item.orAnswer
+              ? `${item.answer} | OR: ${item.orAnswer}`
+              : item.answer,
             marks: eachMark,
           });
         });
@@ -405,7 +530,6 @@ export function syncPaperLegacyCollections(
     }
   }
 
-  // Fallback for older objective/subjective meta sync if needed
   void meta;
 
   return {
@@ -434,6 +558,7 @@ function hydrateGeneratedBlock(
       '',
     passage: raw?.passage ? raw.passage.trim() : undefined,
     attemptCount: cfg.attemptCount,
+    hasOrChoice: cfg.hasOrChoice,
     lineLimit: cfg.lineLimit,
     totalMarks: cfg.totalMarks,
     modelAnswer: raw?.modelAnswer ? raw.modelAnswer.trim() : undefined,
@@ -441,12 +566,180 @@ function hydrateGeneratedBlock(
       id: `${cfg.id}-item-${idx}-${Date.now()}`,
       prompt: (it.prompt || '').trim(),
       answer: (it.answer || '').trim(),
+      ...(it.orPrompt?.trim() ? { orPrompt: it.orPrompt.trim() } : {}),
+      ...(it.orAnswer?.trim() ? { orAnswer: it.orAnswer.trim() } : {}),
       options: it.options,
       correctOption: it.correctOption
         ? normalizeCorrectOption(it.correctOption)
         : undefined,
     })),
   };
+}
+
+export function validateGeneratedPaper(paper: PaperData): {
+  paper: PaperData;
+  issues: PaperValidationIssue[];
+} {
+  const issues: PaperValidationIssue[] = [];
+  let updatedMeta = { ...paper.meta };
+  let sections = paper.sections ? [...paper.sections] : undefined;
+
+  // 1. Language & RTL/LTR direction consistency
+  const expectsRtl =
+    updatedMeta.language === 'Urdu' || updatedMeta.language === 'Sindhi';
+  if (updatedMeta.language === 'Sindhi' && updatedMeta.direction !== 'rtl') {
+    updatedMeta.direction = 'rtl';
+    issues.push({
+      id: 'val-dir-sindhi',
+      severity: 'fixed',
+      message: 'Adjusted text direction to RTL for Sindhi paper.',
+    });
+  } else if (
+    !expectsRtl &&
+    updatedMeta.language === 'English' &&
+    updatedMeta.direction === 'rtl'
+  ) {
+    updatedMeta.direction = 'ltr';
+    issues.push({
+      id: 'val-dir-eng',
+      severity: 'fixed',
+      message: 'Adjusted text direction to LTR for English paper.',
+    });
+  }
+
+  if (sections && sections.length > 0) {
+    const seenPrompts = new Set<string>();
+    let duplicateCount = 0;
+    let mcqFixedCount = 0;
+    let lineLimitFixedCount = 0;
+    let totalBlockMarks = 0;
+
+    sections = sections.map((sec) => ({
+      ...sec,
+      blocks: sec.blocks.map((blk) => {
+        totalBlockMarks += Number(blk.totalMarks) || 0;
+        let nextLineLimit = blk.lineLimit ?? 0;
+
+        if (
+          updatedMeta.category === 'linguistic' &&
+          (blk.type === 'shortQuestions' ||
+            blk.type === 'longQuestions' ||
+            blk.type === 'centralIdea' ||
+            blk.type === 'composition') &&
+          nextLineLimit <= 0
+        ) {
+          nextLineLimit = suggestLineLimitForMarks(
+            blk.type,
+            blk.totalMarks,
+            blk.subItems.length || 1,
+            blk.attemptCount
+          );
+          if (nextLineLimit <= 0) {
+            nextLineLimit = blk.type === 'shortQuestions' ? 4 : 8;
+          }
+          lineLimitFixedCount += 1;
+        }
+
+        const nextSubItems = blk.subItems.map((it) => {
+          const normKey = it.prompt.trim().toLowerCase().replace(/\s+/g, ' ');
+          if (normKey.length > 8) {
+            if (seenPrompts.has(normKey)) {
+              duplicateCount += 1;
+            } else {
+              seenPrompts.add(normKey);
+            }
+          }
+
+          if (blk.type === 'mcqs') {
+            const validOpt = ['A', 'B', 'C', 'D'].includes(
+              (it.correctOption || '').toUpperCase()
+            )
+              ? (it.correctOption!.toUpperCase() as 'A' | 'B' | 'C' | 'D')
+              : normalizeCorrectOption(it.answer);
+            const opts = it.options || { A: '', B: '', C: '', D: '' };
+            if (!it.correctOption || validOpt !== it.correctOption) {
+              mcqFixedCount += 1;
+            }
+            return {
+              ...it,
+              options: {
+                A: opts.A || 'Option A',
+                B: opts.B || 'Option B',
+                C: opts.C || 'Option C',
+                D: opts.D || 'Option D',
+              },
+              correctOption: validOpt,
+              answer: validOpt,
+            };
+          }
+
+          return it;
+        });
+
+        return {
+          ...blk,
+          lineLimit: nextLineLimit,
+          subItems: nextSubItems,
+        };
+      }),
+    }));
+
+    const targetW = Number(updatedMeta.marksBox?.w ?? updatedMeta.totalMarks) || 0;
+    if (Math.abs(totalBlockMarks - targetW) >= 0.01) {
+      updatedMeta = {
+        ...updatedMeta,
+        totalMarks: totalBlockMarks,
+        marksBox: {
+          ...(updatedMeta.marksBox || { hw: 10, r: 10, w: totalBlockMarks, t: totalBlockMarks + 20 }),
+          w: totalBlockMarks,
+          t:
+            (updatedMeta.marksBox?.hw ?? 0) +
+            (updatedMeta.marksBox?.r ?? 0) +
+            totalBlockMarks,
+        },
+      };
+      issues.push({
+        id: 'val-marks-sync',
+        severity: 'fixed',
+        message: `Synced Written marks (W) to ${totalBlockMarks} to match the sum of section questions.`,
+      });
+    }
+
+    if (lineLimitFixedCount > 0) {
+      issues.push({
+        id: 'val-line-limits',
+        severity: 'fixed',
+        message: `Added default line limits to ${lineLimitFixedCount} linguistic question block(s).`,
+      });
+    }
+    if (mcqFixedCount > 0) {
+      issues.push({
+        id: 'val-mcq-opts',
+        severity: 'fixed',
+        message: `Normalized ${mcqFixedCount} MCQ answer key option(s) to A–D.`,
+      });
+    }
+    if (duplicateCount > 0) {
+      issues.push({
+        id: 'val-dupes',
+        severity: 'warning',
+        message: `Detected ${duplicateCount} similar/repeated prompt(s) across blocks — use the regenerate button on any block to swap.`,
+      });
+    }
+  }
+
+  const syncedCollections = sections
+    ? syncPaperLegacyCollections(updatedMeta, sections)
+    : { objective: paper.objective, subjective: paper.subjective };
+
+  const validatedPaper: PaperData = {
+    meta: updatedMeta,
+    sections,
+    validationIssues: issues,
+    ...syncedCollections,
+  };
+
+  return { paper: validatedPaper, issues };
 }
 
 export async function generateExamPaper(
@@ -470,56 +763,55 @@ export async function generateExamPaper(
     );
   }
 
-  // New section-based generation path
+  // Strict section-by-section sequential generation (avoids cross-section repetition)
   if (Array.isArray(syncedConfig.sections) && syncedConfig.sections.length > 0) {
-    const allBlocks = syncedConfig.sections.flatMap((s) => s.blocks || []);
-    if (allBlocks.length === 0) {
+    const activeSections = syncedConfig.sections.filter(
+      (s) => Array.isArray(s.blocks) && s.blocks.length > 0
+    );
+    if (activeSections.length === 0) {
       throw new Error('Please add at least one question block before generating.');
     }
 
-    const totalItems = allBlocks.reduce((sum, b) => sum + (b.itemCount || 1), 0);
     const rawMap = new Map<string, RawGeneratedBlock>();
+    const accumulatedPrompts: string[] = [];
+    let runningStart = 1;
 
-    if (allBlocks.length <= 10 && totalItems <= 50) {
-      onProgress?.('Generating sections and questions from your notes...');
+    for (let i = 0; i < activeSections.length; i++) {
+      const sec: PaperSectionConfig & { startQuestionNumber?: number } = {
+        ...activeSections[i],
+        startQuestionNumber: runningStart,
+      };
+      onProgress?.(
+        `Generating Section ${i + 1} of ${activeSections.length}: ${
+          sec.title || `Part ${i + 1}`
+        }...`
+      );
+
       const res = await postApiJson<{ blocks?: RawGeneratedBlock[] }>(
         '/api/gemini/paper-sections',
         {
           sourceText: safeSourceText,
           config: syncedConfig,
-          sections: syncedConfig.sections,
+          sections: [sec],
+          avoidPrompts: accumulatedPrompts.slice(-50),
         }
       );
+
       (res.blocks || []).forEach((b) => {
-        if (b?.blockId) rawMap.set(b.blockId, b);
+        if (b?.blockId) {
+          rawMap.set(b.blockId, b);
+          (b.subItems || []).forEach((si) => {
+            if (si?.prompt?.trim()) {
+              accumulatedPrompts.push(si.prompt.trim().slice(0, 120));
+            }
+          });
+        }
       });
-    } else {
-      let runningStart = 1;
-      for (let i = 0; i < syncedConfig.sections.length; i++) {
-        const sec: PaperSectionConfig & { startQuestionNumber?: number } = {
-          ...syncedConfig.sections[i],
-          startQuestionNumber: runningStart,
-        };
-        if (sec.blocks.length === 0) continue;
-        onProgress?.(
-          `Generating ${sec.title || `Section ${i + 1}`} (${i + 1}/${
-            syncedConfig.sections.length
-          })...`
-        );
-        const res = await postApiJson<{ blocks?: RawGeneratedBlock[] }>(
-          '/api/gemini/paper-sections',
-          {
-            sourceText: safeSourceText,
-            config: syncedConfig,
-            sections: [sec],
-          }
-        );
-        (res.blocks || []).forEach((b) => {
-          if (b?.blockId) rawMap.set(b.blockId, b);
-        });
-        runningStart += sec.blocks.length;
-      }
+
+      runningStart += sec.blocks.length;
     }
+
+    onProgress?.('Validating marks, uniqueness, and formatting...');
 
     let questionNumber = 1;
     const generatedSections: GeneratedSection[] = syncedConfig.sections.map((sec) => ({
@@ -541,12 +833,14 @@ export async function generateExamPaper(
       generatedSections
     );
 
-    return {
+    const { paper: validated } = validateGeneratedPaper({
       meta: syncedConfig,
       sections: generatedSections,
       objective,
       subjective,
-    };
+    });
+
+    return validated;
   }
 
   const hasObj = config.paperType === 'Objective only' || config.paperType === 'Both';
@@ -688,6 +982,7 @@ export async function regenerateSingleBlock(options: {
     customHeading: block.headingPrompt,
     itemCount: Math.max(1, block.subItems.length || 1),
     attemptCount: block.attemptCount,
+    hasOrChoice: block.hasOrChoice,
     totalMarks: block.totalMarks,
     lineLimit: block.lineLimit,
   };

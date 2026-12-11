@@ -1,6 +1,16 @@
 export type PaperType = 'Objective only' | 'Subjective only' | 'Both';
 export type DifficultyLevel = 'Easy' | 'Medium' | 'Hard' | 'Mixed';
-export type PaperLanguage = 'English' | 'Urdu' | 'Roman Urdu';
+export type PaperLanguage = 'English' | 'Urdu' | 'Sindhi' | 'Roman Urdu' | 'Other';
+export type SubjectCategory = 'linguistic' | 'general';
+
+export type DetectedContentType =
+  | 'prose lesson'
+  | 'poem'
+  | 'grammar'
+  | 'exercises'
+  | 'science concepts'
+  | 'numerical problems'
+  | 'mixed';
 
 export type ExamTermOption =
   | 'Mid-Term'
@@ -24,11 +34,19 @@ export type QuestionBlockType =
   | 'sentenceTypes'
   | 'wordMeanings'
   | 'centralIdea'
+  | 'synonymsAntonyms'
+  | 'translation'
+  | 'tensesGrammar'
+  | 'composition'
   | 'shortQuestions'
   | 'longQuestions'
   | 'mcqs'
   | 'fillInTheBlanks'
-  | 'trueFalse';
+  | 'trueFalse'
+  | 'matchColumns'
+  | 'numericalProblems'
+  | 'scienceReasons'
+  | 'referenceContext';
 
 export interface MarksBox {
   hw: number;
@@ -51,6 +69,7 @@ export interface QuestionBlockConfig {
   customHeading?: string;
   itemCount: number;
   attemptCount?: number;
+  hasOrChoice?: boolean;
   totalMarks: number;
   lineLimit?: number;
 }
@@ -59,6 +78,48 @@ export interface PaperSectionConfig {
   id: string;
   title: string;
   blocks: QuestionBlockConfig[];
+}
+
+export interface FileDetectionEntry {
+  fileId?: string;
+  fileName: string;
+  subject: string;
+  language: PaperLanguage;
+  category: SubjectCategory;
+  confidence: number;
+  chapters: string[];
+}
+
+export interface SubjectDetectionResult {
+  subject: string;
+  language: PaperLanguage;
+  category: SubjectCategory;
+  contentType: DetectedContentType;
+  chapters: string[];
+  classLevelGuess: string;
+  confidence: number;
+  reason: string;
+  mixedSubjectsDetected?: boolean;
+  fileDetections?: FileDetectionEntry[];
+}
+
+export interface PatternProfile {
+  id: string;
+  category: SubjectCategory;
+  language?: PaperLanguage;
+  subjectHint?: string;
+  name: string;
+  description: string;
+  sections: PaperSectionConfig[];
+  defaultTotalMarks: number;
+  defaultTimeAllowed: string;
+  updatedAt: string;
+}
+
+export interface PaperValidationIssue {
+  id: string;
+  severity: 'warning' | 'fixed';
+  message: string;
 }
 
 export interface PaperTemplate {
@@ -85,6 +146,9 @@ export interface UploadedTextFile {
 
 export interface PaperConfig {
   paperType: PaperType;
+  category?: SubjectCategory;
+  contentType?: DetectedContentType;
+  grammarOnlyFromFile?: boolean;
   schoolName: string;
   schoolLogoDataUrl?: string;
   examTerm: ExamTermOption;
@@ -155,6 +219,8 @@ export interface GeneratedSubItem {
   id: string;
   prompt: string;
   answer: string;
+  orPrompt?: string;
+  orAnswer?: string;
   options?: McqOptions;
   correctOption?: 'A' | 'B' | 'C' | 'D';
 }
@@ -166,6 +232,7 @@ export interface GeneratedQuestionBlock {
   headingPrompt: string;
   passage?: string;
   attemptCount?: number;
+  hasOrChoice?: boolean;
   lineLimit?: number;
   totalMarks: number;
   subItems: GeneratedSubItem[];
@@ -181,6 +248,7 @@ export interface GeneratedSection {
 export interface PaperData {
   meta: PaperConfig;
   sections?: GeneratedSection[];
+  validationIssues?: PaperValidationIssue[];
   objective: {
     mcqs: McqQuestion[];
     fillInTheBlanks: FillBlankQuestion[];
@@ -210,13 +278,20 @@ export interface QuestionBlockTypeMeta {
   type: QuestionBlockType;
   label: string;
   urduLabel: string;
-  categoryGroup: 'Language & Grammar' | 'Literature & Comprehension' | 'Objective';
+  sindhiLabel: string;
+  categoryGroup:
+    | 'Language & Grammar'
+    | 'Literature & Comprehension'
+    | 'Objective'
+    | 'General & STEM';
   defaultUrduHeading: string;
+  defaultSindhiHeading: string;
   defaultEnglishHeading: string;
   defaultItemCount: number;
   defaultMarks: number;
   defaultLineLimit: number;
   supportsAttemptCount: boolean;
+  supportsOrChoice?: boolean;
   supportsLineLimit: boolean;
   hasSingleQuestionOnly?: boolean;
 }
@@ -226,8 +301,10 @@ export const QUESTION_BLOCK_CATALOG: QuestionBlockTypeMeta[] = [
     type: 'comprehension',
     label: 'Comprehension Passage',
     urduLabel: 'تفہیم',
+    sindhiLabel: 'تفھيم (عبارت پڙهي سوال حل ڪريو)',
     categoryGroup: 'Literature & Comprehension',
     defaultUrduHeading: 'درج ذیل عبارت کو غور سے پڑھیں اور آخر میں دیے گئے سوالات کے جوابات تحریر کریں۔',
+    defaultSindhiHeading: 'هيٺ ڏنل عبارت غور سان پڙهو ۽ آخر ۾ ڏنل سوالن جا جواب لکو.',
     defaultEnglishHeading: 'Read the following passage carefully and answer the questions given below.',
     defaultItemCount: 5,
     defaultMarks: 10,
@@ -239,8 +316,10 @@ export const QUESTION_BLOCK_CATALOG: QuestionBlockTypeMeta[] = [
     type: 'makeSentences',
     label: 'Make Sentences',
     urduLabel: 'جملے بنائیں',
+    sindhiLabel: 'جملن ۾ استعمال',
     categoryGroup: 'Language & Grammar',
     defaultUrduHeading: 'درج ذیل الفاظ و محاورات کو اپنے جملوں میں اس طرح استعمال کریں کہ ان کا مفہوم واضح ہو جائے۔',
+    defaultSindhiHeading: 'هيٺ ڏنل لفظن يا محاورن کي پنهنجن جملن ۾ استعمال ڪريو.',
     defaultEnglishHeading: 'Use the following words/phrases in meaningful sentences of your own.',
     defaultItemCount: 5,
     defaultMarks: 5,
@@ -252,8 +331,10 @@ export const QUESTION_BLOCK_CATALOG: QuestionBlockTypeMeta[] = [
     type: 'proverbs',
     label: 'Proverbs (Complete & Meaning)',
     urduLabel: 'ضرب الامثال',
+    sindhiLabel: 'پهاڪا ۽ اصطلاح',
     categoryGroup: 'Language & Grammar',
     defaultUrduHeading: 'درج ذیل ضرب الامثال مکمل کریں اور ان کے معنی تحریر کریں۔',
+    defaultSindhiHeading: 'هيٺ ڏنل پهاڪا مڪمل ڪريو ۽ انهن جي معنيٰ لکو.',
     defaultEnglishHeading: 'Complete the following proverbs and write their meanings.',
     defaultItemCount: 5,
     defaultMarks: 5,
@@ -265,8 +346,10 @@ export const QUESTION_BLOCK_CATALOG: QuestionBlockTypeMeta[] = [
     type: 'plurals',
     label: 'Plurals & Plural of Plurals',
     urduLabel: 'جمع اور جمع الجمع',
+    sindhiLabel: 'واحد ۽ جمع',
     categoryGroup: 'Language & Grammar',
     defaultUrduHeading: 'درج ذیل الفاظ کی جمع اور جمع الجمع تحریر کریں۔',
+    defaultSindhiHeading: 'هيٺ ڏنل لفظن جا جمع ۽ جمع الجمع لکو.',
     defaultEnglishHeading: 'Write the plurals and plural-of-plurals of the following words.',
     defaultItemCount: 4,
     defaultMarks: 8,
@@ -278,8 +361,10 @@ export const QUESTION_BLOCK_CATALOG: QuestionBlockTypeMeta[] = [
     type: 'sentenceTypes',
     label: 'Positive, Negative & Interrogative',
     urduLabel: 'فعلِ مثبت، منفی، سوالیہ',
+    sindhiLabel: 'مثبت، منفي ۽ سواليه جملا',
     categoryGroup: 'Language & Grammar',
     defaultUrduHeading: 'درج ذیل جملوں کو فعلِ مثبت، منفی اور سوالیہ میں تبدیل کریں (یا ہر قسم کی مثال لکھیں)۔',
+    defaultSindhiHeading: 'هيٺ ڏنل جملن کي مثبت، منفي ۽ سواليه جملن ۾ تبديل ڪريو.',
     defaultEnglishHeading: 'Write or convert the following into Positive, Negative, and Interrogative sentences.',
     defaultItemCount: 3,
     defaultMarks: 6,
@@ -288,11 +373,74 @@ export const QUESTION_BLOCK_CATALOG: QuestionBlockTypeMeta[] = [
     supportsLineLimit: false,
   },
   {
+    type: 'synonymsAntonyms',
+    label: 'Synonyms & Antonyms',
+    urduLabel: 'مترادف و متضاد الفاظ',
+    sindhiLabel: 'هم معنيٰ ۽ ضد',
+    categoryGroup: 'Language & Grammar',
+    defaultUrduHeading: 'درج ذیل الفاظ کے مترادف اور متضاد تحریر کریں۔',
+    defaultSindhiHeading: 'هيٺ ڏنل لفظن جا هم معنيٰ ۽ ضد لکو.',
+    defaultEnglishHeading: 'Write synonyms and antonyms for the following words.',
+    defaultItemCount: 5,
+    defaultMarks: 5,
+    defaultLineLimit: 0,
+    supportsAttemptCount: false,
+    supportsLineLimit: false,
+  },
+  {
+    type: 'translation',
+    label: 'Translation',
+    urduLabel: 'ترجمہ',
+    sindhiLabel: 'ترجمو',
+    categoryGroup: 'Language & Grammar',
+    defaultUrduHeading: 'درج ذیل عبارت یا جملوں کا بامحاورہ ترجمہ تحریر کریں۔',
+    defaultSindhiHeading: 'هيٺ ڏنل جملن يا عبارت جو ترجمو ڪريو.',
+    defaultEnglishHeading: 'Translate the following sentences/passage accurately.',
+    defaultItemCount: 5,
+    defaultMarks: 5,
+    defaultLineLimit: 0,
+    supportsAttemptCount: false,
+    supportsLineLimit: false,
+  },
+  {
+    type: 'tensesGrammar',
+    label: 'Tenses & Parts of Speech',
+    urduLabel: 'قواعد / زمانے اور اجزائے کلام',
+    sindhiLabel: 'گرامر (زمان ۽ لفظن جا قسم)',
+    categoryGroup: 'Language & Grammar',
+    defaultUrduHeading: 'درج ذیل قواعدی سوالات (زمانے / اجزائے کلام) حل کریں۔',
+    defaultSindhiHeading: 'هيٺ ڏنل گرامر جا سوال حل ڪريو.',
+    defaultEnglishHeading: 'Identify/transform the tenses or parts of speech as directed.',
+    defaultItemCount: 5,
+    defaultMarks: 5,
+    defaultLineLimit: 0,
+    supportsAttemptCount: false,
+    supportsLineLimit: false,
+  },
+  {
+    type: 'composition',
+    label: 'Letter / Application / Essay',
+    urduLabel: 'خط / درخواست / مضمون',
+    sindhiLabel: 'خط / درخواست / مضمون',
+    categoryGroup: 'Language & Grammar',
+    defaultUrduHeading: 'درج ذیل موضوعات میں سے کسی ایک پر مضمون یا خط/درخواست تحریر کریں۔',
+    defaultSindhiHeading: 'هيٺ ڏنل عنوانن مان ڪنهن هڪ تي مضمون يا خط/درخواست لکو.',
+    defaultEnglishHeading: 'Write a letter, application, or short essay on the given topic.',
+    defaultItemCount: 2,
+    defaultMarks: 10,
+    defaultLineLimit: 12,
+    supportsAttemptCount: true,
+    supportsOrChoice: true,
+    supportsLineLimit: true,
+  },
+  {
     type: 'wordMeanings',
     label: 'Word Meanings',
     urduLabel: 'الفاظ کے معانی',
+    sindhiLabel: 'لفظن جا معنيٰ',
     categoryGroup: 'Literature & Comprehension',
     defaultUrduHeading: 'درج ذیل الفاظ کے معانی تحریر کریں۔',
+    defaultSindhiHeading: 'هيٺ ڏنل لفظن جا معنيٰ لکو.',
     defaultEnglishHeading: 'Write the meanings of the following words.',
     defaultItemCount: 6,
     defaultMarks: 6,
@@ -304,8 +452,10 @@ export const QUESTION_BLOCK_CATALOG: QuestionBlockTypeMeta[] = [
     type: 'centralIdea',
     label: 'Central Idea of Poem',
     urduLabel: 'نظم کا مرکزی خیال',
+    sindhiLabel: 'نظم جو مرڪزي خيال',
     categoryGroup: 'Literature & Comprehension',
     defaultUrduHeading: 'سبق/نظم کا مرکزی خیال تحریر کریں۔',
+    defaultSindhiHeading: 'سبق يا نظم جو مرڪزي خيال لکو.',
     defaultEnglishHeading: 'Write the central idea / summary of the poem from the lesson.',
     defaultItemCount: 1,
     defaultMarks: 5,
@@ -318,8 +468,10 @@ export const QUESTION_BLOCK_CATALOG: QuestionBlockTypeMeta[] = [
     type: 'shortQuestions',
     label: 'Short Questions',
     urduLabel: 'مختصر سوالات',
+    sindhiLabel: 'مختصر سوال',
     categoryGroup: 'Literature & Comprehension',
     defaultUrduHeading: 'درج ذیل مختصر سوالات کے جوابات تحریر کریں۔',
+    defaultSindhiHeading: 'هيٺ ڏنل مختصر سوالن جا جواب لکو.',
     defaultEnglishHeading: 'Answer the following short questions.',
     defaultItemCount: 7,
     defaultMarks: 20,
@@ -331,21 +483,26 @@ export const QUESTION_BLOCK_CATALOG: QuestionBlockTypeMeta[] = [
     type: 'longQuestions',
     label: 'Long Questions',
     urduLabel: 'تفصیلی سوالات',
+    sindhiLabel: 'تفصيلي سوال',
     categoryGroup: 'Literature & Comprehension',
     defaultUrduHeading: 'درج ذیل تفصیلی سوالات کے جوابات تحریر کریں۔',
+    defaultSindhiHeading: 'هيٺ ڏنل تفصيلي سوالن جا جواب لکو.',
     defaultEnglishHeading: 'Answer the following long questions in detail.',
     defaultItemCount: 3,
     defaultMarks: 15,
     defaultLineLimit: 8,
     supportsAttemptCount: true,
+    supportsOrChoice: true,
     supportsLineLimit: true,
   },
   {
     type: 'mcqs',
     label: 'Multiple Choice Questions (MCQs)',
     urduLabel: 'کثیر الانتخابی سوالات',
+    sindhiLabel: 'گهڻ چونڊيل سوال (MCQs)',
     categoryGroup: 'Objective',
     defaultUrduHeading: 'درست جواب کا انتخاب کریں۔',
+    defaultSindhiHeading: 'صحيح جواب چونڊيو (MCQs).',
     defaultEnglishHeading: 'Choose the correct option (MCQs).',
     defaultItemCount: 10,
     defaultMarks: 10,
@@ -357,8 +514,10 @@ export const QUESTION_BLOCK_CATALOG: QuestionBlockTypeMeta[] = [
     type: 'fillInTheBlanks',
     label: 'Fill in the Blanks',
     urduLabel: 'خالی جگہ پُر کریں',
+    sindhiLabel: 'خالي جايون ڀريو',
     categoryGroup: 'Objective',
     defaultUrduHeading: 'مناسب الفاظ کی مدد سے خالی جگہ پُر کریں۔',
+    defaultSindhiHeading: 'مناسب لفظن سان خالي جايون ڀريو.',
     defaultEnglishHeading: 'Fill in the blanks with suitable words.',
     defaultItemCount: 5,
     defaultMarks: 5,
@@ -370,14 +529,78 @@ export const QUESTION_BLOCK_CATALOG: QuestionBlockTypeMeta[] = [
     type: 'trueFalse',
     label: 'True / False',
     urduLabel: 'صحیح / غلط',
+    sindhiLabel: 'صحيح / غلط',
     categoryGroup: 'Objective',
     defaultUrduHeading: 'درج ذیل بیانات میں سے صحیح یا غلط کی نشاندہی کریں۔',
+    defaultSindhiHeading: 'هيٺ ڏنل جملن مان صحيح يا غلط جي نشاندهي ڪريو.',
     defaultEnglishHeading: 'State whether the following statements are True or False.',
     defaultItemCount: 5,
     defaultMarks: 5,
     defaultLineLimit: 0,
     supportsAttemptCount: false,
     supportsLineLimit: false,
+  },
+  {
+    type: 'matchColumns',
+    label: 'Match the Columns',
+    urduLabel: 'کالم ملائیں',
+    sindhiLabel: 'ڪالم ملايو',
+    categoryGroup: 'Objective',
+    defaultUrduHeading: 'کالم (الف) کو کالم (ب) کے درست بیانات سے ملائیں۔',
+    defaultSindhiHeading: 'ڪالم (الف) کي ڪالم (ب) سان ملايو.',
+    defaultEnglishHeading: 'Match Column A with the correct items in Column B.',
+    defaultItemCount: 5,
+    defaultMarks: 5,
+    defaultLineLimit: 0,
+    supportsAttemptCount: false,
+    supportsLineLimit: false,
+  },
+  {
+    type: 'numericalProblems',
+    label: 'Numerical / Problem-Solving',
+    urduLabel: 'حسابی / عددی سوالات',
+    sindhiLabel: 'حسابي / عددي سوال',
+    categoryGroup: 'General & STEM',
+    defaultUrduHeading: 'درج ذیل حسابی / عددی سوالات مرحلہ وار حل کریں۔',
+    defaultSindhiHeading: 'هيٺ ڏنل حسابي سوال مرحليوار حل ڪريو.',
+    defaultEnglishHeading: 'Solve the following numerical/mathematical problems step by step.',
+    defaultItemCount: 4,
+    defaultMarks: 16,
+    defaultLineLimit: 6,
+    supportsAttemptCount: true,
+    supportsOrChoice: true,
+    supportsLineLimit: true,
+  },
+  {
+    type: 'scienceReasons',
+    label: 'Definitions, Reasons & Diagrams',
+    urduLabel: 'تعریفیں، وجوہات اور فرق / خاکے',
+    sindhiLabel: 'تعريفون، سبب، فرق ۽ خاڪا',
+    categoryGroup: 'General & STEM',
+    defaultUrduHeading: 'درج ذیل تعریفیں، سائنسی وجوہات (کیوں)، فرق یا خاکے پر مبنی سوالات حل کریں۔',
+    defaultSindhiHeading: 'هيٺ ڏنل تعريفون، سبب (ڇو)، فرق يا شڪل تي ٻڌل سوال حل ڪريو.',
+    defaultEnglishHeading: 'Answer the following definitions, scientific reasons ("Why"), differences, or diagram-based questions.',
+    defaultItemCount: 5,
+    defaultMarks: 15,
+    defaultLineLimit: 4,
+    supportsAttemptCount: true,
+    supportsLineLimit: true,
+  },
+  {
+    type: 'referenceContext',
+    label: 'Reference / Map / Source-Based',
+    urduLabel: 'حوالہ / نقشہ یا ماخذ پر مبنی سوالات',
+    sindhiLabel: 'حوالي / نقشي تي ٻڌل سوال',
+    categoryGroup: 'General & STEM',
+    defaultUrduHeading: 'سبق یا دیے گئے حوالے/نقشے کی روشنی میں درج ذیل سوالات کے جوابات دیں۔',
+    defaultSindhiHeading: 'ڏنل حوالي يا نقشي جي روشني ۾ هيٺين سوالن جا جواب ڏيو.',
+    defaultEnglishHeading: 'Answer the following reference, map, or source-based questions from the text.',
+    defaultItemCount: 3,
+    defaultMarks: 12,
+    defaultLineLimit: 5,
+    supportsAttemptCount: true,
+    supportsOrChoice: true,
+    supportsLineLimit: true,
   },
 ];
 
@@ -634,9 +857,15 @@ export function syncLegacyCountsFromSections(config: PaperConfig): PaperConfig {
     }
   }
 
-  const hasObj = mcqCount + fibCount + tfCount > 0;
+  const hasObj =
+    mcqCount + fibCount + tfCount > 0 ||
+    blocks.some((b) => b.type === 'matchColumns');
   const hasSubj = blocks.some(
-    (b) => b.type !== 'mcqs' && b.type !== 'fillInTheBlanks' && b.type !== 'trueFalse'
+    (b) =>
+      b.type !== 'mcqs' &&
+      b.type !== 'fillInTheBlanks' &&
+      b.type !== 'trueFalse' &&
+      b.type !== 'matchColumns'
   );
   const paperType: PaperType =
     hasObj && hasSubj ? 'Both' : hasObj ? 'Objective only' : 'Subjective only';
@@ -686,6 +915,8 @@ export function calculateMarksBreakdown(config: PaperConfig): MarksBreakdown {
           objectiveSum += m;
         } else if (blk.type === 'trueFalse') {
           tfTotal += m;
+          objectiveSum += m;
+        } else if (blk.type === 'matchColumns') {
           objectiveSum += m;
         } else if (blk.type === 'shortQuestions') {
           shortSum += m;
@@ -847,6 +1078,50 @@ export const PAPER_LABELS: Record<PaperLanguage, LocalizedLabels> = {
     marksLabel: (m) => `[${m} نمبر]`,
     answerKeyTitle: 'جواب نامہ (Answer Key)',
     mcqAnswerLabel: 'کثیر الانتخابی سوالات (MCQs)',
+  },
+  Sindhi: {
+    rollNo: 'رول نمبر:',
+    studentName: 'شاگرد جو نالو:',
+    dateLabel: 'تاريخ:',
+    classLabel: 'جماعت:',
+    subjectLabel: 'مضمون:',
+    chaptersLabel: 'سبق:',
+    timeLabel: 'مقرر وقت:',
+    totalMarksLabel: 'ڪل مارڪون:',
+    sectionA: 'حصو الف: معروضي (Objective)',
+    sectionB: 'حصو ب: انشائيه (Subjective)',
+    mcqHeading: 'سوال 1. صحيح جواب چونڊيو (MCQs).',
+    fibHeading: 'خالي جايون ڀريو.',
+    tfHeading: 'صحيح يا غلط جي نشاندهي ڪريو.',
+    shortHeading: 'مختصر سوال',
+    longHeading: 'تفصيلي سوال',
+    attemptInstruction: (attempt, total) =>
+      `ڪل ${total} مان ڪي به ${attempt} سوال حل ڪريو.`,
+    marksLabel: (m) => `[${m} مارڪون]`,
+    answerKeyTitle: 'جواب نامو (Answer Key)',
+    mcqAnswerLabel: 'گهڻ چونڊيل سوال (MCQs)',
+  },
+  Other: {
+    rollNo: 'Roll No:',
+    studentName: 'Student Name:',
+    dateLabel: 'Date:',
+    classLabel: 'Class:',
+    subjectLabel: 'Subject:',
+    chaptersLabel: 'Chapter(s):',
+    timeLabel: 'Time Allowed:',
+    totalMarksLabel: 'Total Marks:',
+    sectionA: 'Section A: Objective Type',
+    sectionB: 'Section B: Subjective Type',
+    mcqHeading: 'Q1. Choose the correct option (MCQs).',
+    fibHeading: 'Fill in the blanks.',
+    tfHeading: 'State whether True or False.',
+    shortHeading: 'Short Answer Questions',
+    longHeading: 'Long Answer Questions',
+    attemptInstruction: (attempt, total) =>
+      `Attempt any ${attempt} out of ${total} questions.`,
+    marksLabel: (m) => `[${m} ${m === 1 ? 'Mark' : 'Marks'}]`,
+    answerKeyTitle: 'Answer Key & Marking Scheme',
+    mcqAnswerLabel: 'Multiple Choice Questions (MCQs)',
   },
 };
 

@@ -98,6 +98,17 @@ async function extractDocx(file: File): Promise<string> {
   }
 }
 
+export async function extractDocxRawText(file: File): Promise<string> {
+  if (file.size === 0) {
+    throw new Error(`"${file.name}" is empty (0 bytes).`);
+  }
+  const lower = file.name.toLowerCase();
+  if (!lower.endsWith('.docx')) {
+    throw new Error(`Please upload a Word (.docx) file for pattern learning.`);
+  }
+  return extractDocx(file);
+}
+
 interface PdfTextItem {
   str?: string;
   hasEOL?: boolean;

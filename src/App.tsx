@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
   BarChart3,
   FileCheck2,
+  Layers,
   Settings,
   Sparkles,
 } from 'lucide-react';
@@ -17,15 +18,19 @@ import {
   type PaperLanguage,
   type PaperSectionConfig,
   type PaperTemplate,
+  type PatternProfile,
   type QuestionCategory,
   type SavedPaper,
   type SchoolSettings,
   type StudentPaperResult,
+  type SubjectCategory,
+  type SubjectDetectionResult,
   type UploadedTextFile,
 } from './types/paper';
 import { extractScannedPdfWithVision } from './utils/fileExtractor';
 import {
   ApiRequestError,
+  detectSubjectFromFiles,
   generateExamPaper,
   regenerateSingleBlock,
   regenerateSinglePaperQuestion,
@@ -48,6 +53,15 @@ import {
   savePaperTemplate,
   saveSchoolSettings,
 } from './utils/schoolTemplates';
+import {
+  applyDetectionAndProfileToConfig,
+  loadPatternProfiles,
+  resetAllPatternProfiles,
+  resetPatternProfileToDefault,
+  savePatternProfiles,
+  saveRememberedSubjectSettings,
+  updateSinglePatternProfile,
+} from './utils/patternProfiles';
 import { StepSourceMaterial } from './components/StepSourceMaterial';
 import { StepPaperDetails } from './components/StepPaperDetails';
 import { StepMarksSetup } from './components/StepMarksSetup';
@@ -55,13 +69,14 @@ import { ExamPaperView } from './components/ExamPaperView';
 import { CheckPapersWorkspace } from './components/CheckPapersWorkspace';
 import { ResultsDashboard } from './components/ResultsDashboard';
 import { SchoolSettingsPage } from './components/SchoolSettingsPage';
+import { PatternSettingsPage } from './components/PatternSettingsPage';
 
-type AppTab = 'generate' | 'check' | 'results' | 'settings';
+type AppTab = 'generate' | 'check' | 'results' | 'patterns' | 'settings';
 type WizardStep = 1 | 2 | 3 | 4;
 
 const STEPS: Array<{ num: WizardStep; label: string }> = [
-  { num: 1, label: 'Source Text' },
-  { num: 2, label: 'Paper Details' },
+  { num: 1, label: 'Upload & Detect' },
+  { num: 2, label: 'Quick Setup' },
   { num: 3, label: 'Sections & Marks' },
   { num: 4, label: 'Exam Paper' },
 ];
@@ -73,6 +88,9 @@ export default function App() {
   const [templates, setTemplates] = useState<PaperTemplate[]>(() =>
     loadPaperTemplates(loadSchoolSettings())
   );
+  const [patternProfiles, setPatternProfiles] = useState<PatternProfile[]>(() =>
+    loadPatternProfiles()
+  );
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>('');
 
   const [activeTab, setActiveTab] = useState<AppTab>('generate');
@@ -82,6 +100,14 @@ export default function App() {
   const [config, setConfig] = useState<PaperConfig>(() =>
     buildConfigFromSchoolSettings(loadSchoolSettings(), 'Urdu')
   );
+
+  // Auto-detection state
+  const [detectionResult, setDetectionResult] =
+    useState<SubjectDetectionResult | null>(null);
+  const [isDetecting, setIsDetecting] = useState(false);
+  const [detectionError, setDetectionError] = useState('');
+  const lastDetectedKeyRef = useRef<string>('');
+  const detectSeqRef = useRef(0);
 
   const [errorMsg, setErrorMsg] = useState('');
   const [retryAction, setRetryAction] = useState<(() => void) | null>(null);
@@ -191,17 +217,211 @@ export default function App() {
     });
   };
 
+  const detectionInputs = useMemo(() => {
+    const readyFiles = uploadedFiles
+      .filter((f) => f.status === 'ready' && f.content.trim())
+      .map((f) => ({
+        fileId: f.id,
+        fileName: f.name,
+        content: f.content,
+      }));
+    if (pastedText.trim()) {
+      readyFiles.push({
+        fileId: 'pasted-notes',
+        fileName: 'Pasted Notes',
+        content: pastedText,
+      });
+    }
+    return readyFiles;
+  }, [uploadedFiles, pastedText]);
+
+  const detectionKey = useMemo(
+    () =>
+      detectionInputs
+        .map((d) => `${d.fileId}:${d.fileName}:${d.content.trim().slice(0, 3000)}`)
+        .join('\n|\n'),
+    [detectionInputs]
+  );
+
+  const runAutoDetection = useCallback(
+    async (forceRefresh = false) => {
+      if (detectionInputs.length === 0) {
+        setDetectionResult(null);
+        setDetectionError('');
+        lastDetectedKeyRef.current = '';
+        return;
+      }
+
+      const seq = ++detectSeqRef.current;
+      const targetKey = detectionKey;
+      setIsDetecting(true);
+      setDetectionError('');
+
+      try {
+        const result = await detectSubjectFromFiles(detectionInputs, forceRefresh);
+        if (seq !== detectSeqRef.current) return;
+
+        lastDetectedKeyRef.current = targetKey;
+        setDetectionResult(result);
+        setConfig((prev) =>
+          applyDetectionAndProfileToConfig({
+            currentConfig: prev,
+            schoolSettings,
+            profiles: patternProfiles,
+            category: result.category,
+            language: result.language,
+            subject: result.subject,
+            chapters: result.chapters,
+            classLevelGuess: result.classLevelGuess,
+            contentType: result.contentType,
+            useRemembered: true,
+          })
+        );
+        setSelectedTemplateId('');
+      } catch (err) {
+        if (seq !== detectSeqRef.current) return;
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Could not auto-detect subject. You can enter paper details manually.';
+        setDetectionError(msg);
+      } finally {
+        if (seq === detectSeqRef.current) {
+          setIsDetecting(false);
+        }
+      }
+    },
+    [detectionInputs, detectionKey, patternProfiles, schoolSettings]
+  );
+
+  useEffect(() => {
+    if (!detectionKey) {
+      setDetectionResult(null);
+      setDetectionError('');
+      lastDetectedKeyRef.current = '';
+      return;
+    }
+    if (detectionKey === lastDetectedKeyRef.current) {
+      return;
+    }
+    const hasOnlyPasted =
+      uploadedFiles.filter((f) => f.status === 'ready' && f.content.trim())
+        .length === 0 && pastedText.trim().length > 0;
+    const delayMs = hasOnlyPasted ? 750 : 120;
+    const timer = window.setTimeout(() => {
+      void runAutoDetection(false);
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [detectionKey, uploadedFiles, pastedText, runAutoDetection]);
+
+  const handleUpdateDetection = (patch: Partial<SubjectDetectionResult>) => {
+    setDetectionResult((prev) => {
+      const base: SubjectDetectionResult = prev || {
+        subject: config.subject || 'Urdu',
+        language: config.language || 'Urdu',
+        category: config.category || 'linguistic',
+        contentType: config.contentType || 'mixed',
+        chapters: config.chapters
+          ? config.chapters
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : [],
+        classLevelGuess: config.className || 'VII',
+        confidence: 1,
+        reason: 'Edited by teacher',
+      };
+      const next: SubjectDetectionResult = { ...base, ...patch };
+      const changedCategoryOrLang =
+        patch.category !== undefined || patch.language !== undefined;
+      if (
+        changedCategoryOrLang ||
+        patch.subject !== undefined ||
+        patch.chapters !== undefined ||
+        patch.classLevelGuess !== undefined ||
+        patch.contentType !== undefined
+      ) {
+        setConfig((curr) =>
+          applyDetectionAndProfileToConfig({
+            currentConfig: curr,
+            schoolSettings,
+            profiles: patternProfiles,
+            category: next.category,
+            language: next.language,
+            subject: next.subject,
+            chapters: next.chapters,
+            classLevelGuess: next.classLevelGuess,
+            contentType: next.contentType,
+            useRemembered: !changedCategoryOrLang,
+          })
+        );
+      }
+      return next;
+    });
+  };
+
+  const handleKeepOnlySubjectFiles = (subjectName: string) => {
+    const targetLower = subjectName.trim().toLowerCase();
+    const detections = detectionResult?.fileDetections || [];
+    const matchingIds = new Set<string>();
+
+    detections.forEach((fd) => {
+      if ((fd.subject || '').trim().toLowerCase() === targetLower) {
+        if (fd.fileId) matchingIds.add(fd.fileId);
+      }
+    });
+
+    setUploadedFiles((prev) => {
+      const filtered = prev.filter((f) => {
+        if (matchingIds.has(f.id)) return true;
+        const matchByName = detections.find((fd) => fd.fileName === f.name);
+        if (matchByName) {
+          return (matchByName.subject || '').trim().toLowerCase() === targetLower;
+        }
+        return false;
+      });
+      return filtered.length > 0 ? filtered : prev;
+    });
+    lastDetectedKeyRef.current = '';
+    setDetectionResult(null);
+  };
+
   const handleChangeLanguage = (language: PaperLanguage) => {
     setConfig((prev) => ({
       ...prev,
       language,
       direction:
-        language === 'Urdu'
+        language === 'Sindhi'
+          ? 'rtl'
+          : language === 'Urdu'
           ? schoolSettings.defaultUrduRtl
             ? 'rtl'
             : 'ltr'
           : 'ltr',
     }));
+  };
+
+  const handleChangeCategory = (category: SubjectCategory) => {
+    setConfig((prev) =>
+      applyDetectionAndProfileToConfig({
+        currentConfig: prev,
+        schoolSettings,
+        profiles: patternProfiles,
+        category,
+        language: prev.language,
+        subject: prev.subject,
+        chapters: prev.chapters
+          ? prev.chapters
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : [],
+        classLevelGuess: prev.className,
+        contentType: prev.contentType,
+        useRemembered: false,
+      })
+    );
+    setDetectionResult((prev) => (prev ? { ...prev, category } : prev));
   };
 
   const handleUpdateMarksBox = (field: 'hw' | 'r' | 'w' | 't', value: number) => {
@@ -246,12 +466,63 @@ export default function App() {
       marksBox: { ...next.defaultMarksBox },
       totalMarks: next.defaultMarksBox.w,
       direction:
-        prev.language === 'Urdu'
+        prev.language === 'Sindhi'
+          ? 'rtl'
+          : prev.language === 'Urdu'
           ? next.defaultUrduRtl
             ? 'rtl'
             : 'ltr'
           : 'ltr',
     }));
+  };
+
+  const handleSavePatternProfile = (profile: PatternProfile) => {
+    setPatternProfiles(updateSinglePatternProfile(profile));
+  };
+
+  const handleResetPatternProfile = (profileId: string) => {
+    setPatternProfiles(resetPatternProfileToDefault(profileId));
+  };
+
+  const handleResetAllPatternProfiles = () => {
+    setPatternProfiles(resetAllPatternProfiles());
+  };
+
+  const handleDeletePatternProfile = (profileId: string) => {
+    setPatternProfiles((prev) =>
+      savePatternProfiles(prev.filter((p) => p.id !== profileId))
+    );
+  };
+
+  const handleApplyProfileToCurrentPaper = (profile: PatternProfile) => {
+    setConfig((prev) => {
+      const clonedSections: PaperSectionConfig[] = JSON.parse(
+        JSON.stringify(profile.sections)
+      );
+      const sumW = clonedSections
+        .flatMap((s) => s.blocks)
+        .reduce((sum, b) => sum + (Number(b.totalMarks) || 0), 0);
+      const nextLanguage = profile.language || prev.language;
+      const isRtl =
+        nextLanguage === 'Sindhi' ||
+        (nextLanguage === 'Urdu' && schoolSettings.defaultUrduRtl);
+      const hw = prev.marksBox?.hw ?? schoolSettings.defaultMarksBox.hw;
+      const r = prev.marksBox?.r ?? schoolSettings.defaultMarksBox.r;
+      const w = sumW > 0 ? sumW : profile.defaultTotalMarks || prev.totalMarks;
+
+      return syncLegacyCountsFromSections({
+        ...prev,
+        category: profile.category,
+        language: nextLanguage,
+        direction: isRtl ? 'rtl' : 'ltr',
+        timeAllowed: profile.defaultTimeAllowed || prev.timeAllowed,
+        sections: clonedSections,
+        marksBox: { hw, r, w, t: hw + r + w },
+        totalMarks: w,
+      });
+    });
+    setActiveTab('generate');
+    setStep(combinedSourceText.trim() ? 3 : 1);
   };
 
   const handleSelectTemplate = (templateId: string) => {
@@ -404,7 +675,10 @@ export default function App() {
     setStep(target);
   };
 
-  const generatePaper = async () => {
+  const generatePaper = async (overrideConfig?: PaperConfig) => {
+    const activeCfg = overrideConfig || config;
+    const activeBreakdown = calculateMarksBreakdown(activeCfg);
+
     setErrorMsg('');
     setRetryAction(null);
     if (!combinedSourceText.trim()) {
@@ -413,9 +687,15 @@ export default function App() {
       );
       return;
     }
-    if (!marksBreakdown.matchesTarget) {
+    if (totalChars > MAX_HARD_CHARS) {
       setErrorMsg(
-        `Questions total (${marksBreakdown.grandSum}) must match Written marks W (${marksBreakdown.targetWritten}) exactly.`
+        `Please reduce the combined text below ${MAX_HARD_CHARS.toLocaleString()} characters.`
+      );
+      return;
+    }
+    if (!activeBreakdown.matchesTarget) {
+      setErrorMsg(
+        `Questions total (${activeBreakdown.grandSum}) must match Written marks W (${activeBreakdown.targetWritten}) exactly.`
       );
       return;
     }
@@ -424,9 +704,10 @@ export default function App() {
     setGenerationStatus('Generating exam paper...');
     try {
       const enrichedConfig: PaperConfig = {
-        ...config,
-        schoolLogoDataUrl: config.schoolLogoDataUrl || schoolSettings.logoDataUrl,
+        ...activeCfg,
+        schoolLogoDataUrl: activeCfg.schoolLogoDataUrl || schoolSettings.logoDataUrl,
       };
+      saveRememberedSubjectSettings(enrichedConfig);
       const generated = await generateExamPaper(
         combinedSourceText,
         enrichedConfig,
@@ -439,12 +720,53 @@ export default function App() {
       applyApiError(
         err,
         'Could not generate the exam paper right now. Please click "Try again".',
-        () => void generatePaper()
+        () => void generatePaper(overrideConfig)
       );
     } finally {
       setIsGenerating(false);
       setGenerationStatus('');
     }
+  };
+
+  const handleQuickGenerate = async () => {
+    if (!combinedSourceText.trim()) {
+      setErrorMsg(
+        'Please upload at least one .txt, .docx, or .pdf file, or paste study text first.'
+      );
+      return;
+    }
+
+    let readyCfg = config;
+    if (detectionResult) {
+      readyCfg = applyDetectionAndProfileToConfig({
+        currentConfig: config,
+        schoolSettings,
+        profiles: patternProfiles,
+        category: detectionResult.category,
+        language: detectionResult.language,
+        subject: detectionResult.subject,
+        chapters: detectionResult.chapters,
+        classLevelGuess: detectionResult.classLevelGuess,
+        contentType: detectionResult.contentType,
+        useRemembered: true,
+      });
+    } else {
+      readyCfg = syncLegacyCountsFromSections(config);
+    }
+
+    const bd = calculateMarksBreakdown(readyCfg);
+    if (!bd.matchesTarget && bd.grandSum > 0) {
+      const hw = readyCfg.marksBox?.hw ?? schoolSettings.defaultMarksBox.hw;
+      const r = readyCfg.marksBox?.r ?? schoolSettings.defaultMarksBox.r;
+      readyCfg = {
+        ...readyCfg,
+        totalMarks: bd.grandSum,
+        marksBox: { hw, r, w: bd.grandSum, t: hw + r + bd.grandSum },
+      };
+    }
+
+    setConfig(readyCfg);
+    await generatePaper(readyCfg);
   };
 
   const handleRegenerateBlock = async (sectionId: string, blockId: string) => {
@@ -775,6 +1097,19 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() => switchTab('patterns')}
+              className={`h-full px-3.5 inline-flex items-center gap-2 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'patterns'
+                  ? 'border-sky-700 text-sky-800'
+                  : 'border-transparent text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Layers className="w-4 h-4" />
+              <span>Patterns</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => switchTab('settings')}
               className={`h-full px-3.5 inline-flex items-center gap-2 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 ${
                 activeTab === 'settings'
@@ -808,8 +1143,8 @@ export default function App() {
           </div>
         </div>
 
-        {/* Mobile 4-Tab Strip */}
-        <div className="md:hidden border-t border-slate-200 grid grid-cols-4 text-xs font-semibold">
+        {/* Mobile 5-Tab Strip */}
+        <div className="md:hidden border-t border-slate-200 grid grid-cols-5 text-[11px] font-semibold">
           <button
             type="button"
             onClick={() => switchTab('generate')}
@@ -845,6 +1180,18 @@ export default function App() {
           >
             <BarChart3 className="w-3.5 h-3.5" />
             <span>Results</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => switchTab('patterns')}
+            className={`py-2.5 flex items-center justify-center gap-1 border-b-2 ${
+              activeTab === 'patterns'
+                ? 'border-sky-700 text-sky-800 bg-sky-50/50'
+                : 'border-transparent text-slate-600'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            <span>Patterns</span>
           </button>
           <button
             type="button"
@@ -950,34 +1297,48 @@ export default function App() {
                 combinedSourceText={combinedSourceText}
                 totalChars={totalChars}
                 totalWords={totalWords}
+                detectionResult={detectionResult}
+                isDetecting={isDetecting}
+                detectionError={detectionError}
+                isQuickGenerating={isGenerating}
+                generationStatus={generationStatus}
                 onAddFiles={handleAddFiles}
                 onRemoveFile={handleRemoveFile}
+                onKeepOnlySubjectFiles={handleKeepOnlySubjectFiles}
                 onReadScannedPdfWithVision={(id) =>
                   void handleReadScannedPdfWithVision(id)
                 }
                 onPastedTextChange={setPastedText}
+                onReDetect={() => void runAutoDetection(true)}
+                onUpdateDetection={handleUpdateDetection}
                 onReportError={(msg) => {
                   setRetryAction(null);
                   setErrorMsg(msg);
                 }}
                 onNext={() => goToStep(2)}
+                onQuickGenerate={() => void handleQuickGenerate()}
               />
             )}
 
             {step === 2 && (
               <StepPaperDetails
                 config={config}
+                marksBreakdown={marksBreakdown}
                 schoolSettings={schoolSettings}
                 templates={templates}
                 selectedTemplateId={selectedTemplateId}
+                isGenerating={isGenerating}
+                generationStatus={generationStatus}
                 onSelectTemplate={handleSelectTemplate}
                 onDuplicateTemplate={handleDuplicateTemplate}
                 onDeleteTemplate={handleDeleteTemplate}
                 onUpdateConfig={updateConfig}
                 onChangeLanguage={handleChangeLanguage}
+                onChangeCategory={handleChangeCategory}
                 onUpdateMarksBox={handleUpdateMarksBox}
                 onBack={() => setStep(1)}
                 onNext={() => goToStep(3)}
+                onGenerateNow={() => void generatePaper()}
               />
             )}
 
@@ -1080,7 +1441,23 @@ export default function App() {
           />
         )}
 
-        {/* TAB 4: SCHOOL SETTINGS */}
+        {/* TAB 4: PATTERN SETTINGS */}
+        {activeTab === 'patterns' && (
+          <PatternSettingsPage
+            profiles={patternProfiles}
+            onSaveProfile={handleSavePatternProfile}
+            onResetProfile={handleResetPatternProfile}
+            onResetAllProfiles={handleResetAllPatternProfiles}
+            onDeleteProfile={handleDeletePatternProfile}
+            onApplyProfileToCurrentPaper={handleApplyProfileToCurrentPaper}
+            onReportError={(msg) => {
+              setRetryAction(null);
+              setErrorMsg(msg);
+            }}
+          />
+        )}
+
+        {/* TAB 5: SCHOOL SETTINGS */}
         {activeTab === 'settings' && (
           <SchoolSettingsPage
             settings={schoolSettings}
