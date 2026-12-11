@@ -1,14 +1,69 @@
+import 'dotenv/config';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, type Plugin} from 'vite';
+
+function vercelApiDevPlugin(): Plugin {
+  return {
+    name: 'vercel-api-dev-router',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use('/api', async (req, res) => {
+        const cleanPath = (req.url || '/').split('?')[0].replace(/^\/+/, '');
+        const normalized = cleanPath.replace(/[^a-zA-Z0-9/_-]/g, '');
+        const apiRoot = path.resolve(__dirname, 'api');
+        const targetFile = path.resolve(apiRoot, `${normalized}.ts`);
+
+        if (
+          !normalized ||
+          !targetFile.startsWith(apiRoot + path.sep) ||
+          !fs.existsSync(targetFile)
+        ) {
+          res.statusCode = 404;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end(JSON.stringify({error: 'API route not found.'}));
+          return;
+        }
+
+        try {
+          const mod = await server.ssrLoadModule(targetFile);
+          if (typeof mod?.default !== 'function') {
+            res.statusCode = 500;
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.end(JSON.stringify({error: 'Invalid API route handler.'}));
+            return;
+          }
+          await mod.default(req, res);
+        } catch (err) {
+          console.error(`[Auto Paper Generator] Dev API error (${cleanPath}):`, err);
+          if (!res.headersSent) {
+            res.statusCode = 500;
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          }
+          if (!res.writableEnded) {
+            res.end(
+              JSON.stringify({
+                error:
+                  err instanceof Error
+                    ? err.message
+                    : 'Could not complete the API request.',
+              })
+            );
+          }
+        }
+      });
+    },
+  };
+}
 
 export default defineConfig(() => {
   return {
     plugins: [
       react(),
       tailwindcss(),
+      vercelApiDevPlugin(),
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.
@@ -34,6 +89,8 @@ export default defineConfig(() => {
       },
     },
     server: {
+      port: 3000,
+      host: '0.0.0.0',
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',
