@@ -5,6 +5,7 @@ import {
   type ApiRequest,
   type ApiResponse,
 } from '../_lib/geminiServer.js';
+import { handleChapterPortion } from '../_lib/routes/chapterPortion.js';
 import { handleCheckObjectiveSheet } from '../_lib/routes/checkObjectiveSheet.js';
 import { handleDetectSubject } from '../_lib/routes/detectSubject.js';
 import { handleExtractPdf } from '../_lib/routes/extractPdf.js';
@@ -18,6 +19,7 @@ import { handlePaperSubjective } from '../_lib/routes/paperSubjective.js';
 import { handleRecheckSubjective } from '../_lib/routes/recheckSubjective.js';
 import { handleRegenerateBlock } from '../_lib/routes/regenerateBlock.js';
 import { handleRegenerateQuestion } from '../_lib/routes/regenerateQuestion.js';
+import { handleSplitChapters } from '../_lib/routes/splitChapters.js';
 
 export const config = {
   maxDuration: 60,
@@ -26,6 +28,7 @@ export const config = {
 type RouteHandler = (req: ApiRequest, res: ApiResponse) => Promise<void>;
 
 const ROUTE_HANDLERS: Record<string, RouteHandler> = {
+  'chapter-portion': handleChapterPortion,
   'check-objective-sheet': handleCheckObjectiveSheet,
   'detect-subject': handleDetectSubject,
   'extract-pdf': handleExtractPdf,
@@ -39,6 +42,7 @@ const ROUTE_HANDLERS: Record<string, RouteHandler> = {
   'recheck-subjective': handleRecheckSubjective,
   'regenerate-block': handleRegenerateBlock,
   'regenerate-question': handleRegenerateQuestion,
+  'split-chapters': handleSplitChapters,
 };
 
 function resolveAction(req: ApiRequest): string {

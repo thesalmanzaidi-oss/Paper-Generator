@@ -594,7 +594,7 @@ export const StepSourceMaterial: React.FC<StepSourceMaterialProps> = ({
           disabled={isParsingFiles || isQuickGenerating}
           className="min-h-[44px] inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white font-semibold text-sm transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
         >
-          <span>Confirm &amp; Next: Quick Setup</span>
+          <span>Confirm &amp; Next: Chapters</span>
           <ArrowRight className="w-4 h-4" />
         </button>
       </div>

@@ -46,6 +46,7 @@ export type QuestionBlockType =
   | 'matchColumns'
   | 'numericalProblems'
   | 'scienceReasons'
+  | 'diagramLabel'
   | 'referenceContext';
 
 export interface MarksBox {

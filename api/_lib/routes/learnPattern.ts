@@ -30,6 +30,7 @@ const ALLOWED_BLOCK_TYPES: QuestionBlockType[] = [
   'matchColumns',
   'numericalProblems',
   'scienceReasons',
+  'diagramLabel',
   'referenceContext',
 ];
 

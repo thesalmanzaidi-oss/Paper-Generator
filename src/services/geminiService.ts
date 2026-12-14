@@ -3,6 +3,7 @@ import {
   roundScore,
   suggestLineLimitForMarks,
   syncLegacyCountsFromSections,
+  type ChapterPortionCell,
   type FillBlankQuestion,
   type GeneratedQuestionBlock,
   type GeneratedSection,
@@ -13,6 +14,7 @@ import {
   type PaperSectionConfig,
   type PaperValidationIssue,
   type QuestionBlockConfig,
+  type QuestionBlockType,
   type QuestionCategory,
   type SheetPageImage,
   type SubjectCategory,
@@ -442,6 +444,142 @@ export async function learnPatternFromSampleText(
   });
 }
 
+export interface RawChapterSplitMarker {
+  title: string;
+  startMarker: string;
+  endMarker: string;
+}
+
+const SPLIT_CACHE_KEY = 'apg_split_cache_v1';
+const memorySplitCache = new Map<string, RawChapterSplitMarker[]>();
+
+function computeSplitFingerprint(text: string, fileName?: string): string {
+  const sample = `${fileName || ''}::${text.length}::${text.slice(0, 4000)}::${text.slice(-2000)}`;
+  let hash = 2166136261;
+  for (let i = 0; i < sample.length; i++) {
+    hash ^= sample.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `sp_${(hash >>> 0).toString(36)}_${text.length}`;
+}
+
+export async function splitTextIntoChapters(
+  sourceText: string,
+  fileName?: string,
+  forceRefresh = false
+): Promise<RawChapterSplitMarker[]> {
+  const trimmed = sourceText.trim();
+  if (!trimmed) return [];
+
+  const fp = computeSplitFingerprint(trimmed, fileName);
+  if (!forceRefresh) {
+    if (memorySplitCache.has(fp)) {
+      return memorySplitCache.get(fp) || [];
+    }
+    try {
+      const raw = localStorage.getItem(SPLIT_CACHE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, RawChapterSplitMarker[]>;
+        if (parsed && Array.isArray(parsed[fp]) && parsed[fp].length > 0) {
+          memorySplitCache.set(fp, parsed[fp]);
+          return parsed[fp];
+        }
+      }
+    } catch {
+      // ignore localStorage read error
+    }
+  }
+
+  const res = await postApiJson<{ chapters?: RawChapterSplitMarker[] }>(
+    '/api/gemini/split-chapters',
+    {
+      sourceText: prepareClientSourceText(trimmed),
+      fileName,
+    }
+  );
+  const chapters = Array.isArray(res.chapters) ? res.chapters : [];
+
+  if (chapters.length > 0) {
+    memorySplitCache.set(fp, chapters);
+    try {
+      const raw = localStorage.getItem(SPLIT_CACHE_KEY);
+      const map: Record<string, RawChapterSplitMarker[]> = raw ? JSON.parse(raw) : {};
+      const keys = Object.keys(map);
+      if (keys.length >= 15) {
+        delete map[keys[0]];
+      }
+      map[fp] = chapters;
+      localStorage.setItem(SPLIT_CACHE_KEY, JSON.stringify(map));
+    } catch {
+      // ignore quota error
+    }
+  }
+
+  return chapters;
+}
+
+export async function generateChapterPortion(options: {
+  chapterId: string;
+  chapterTitle: string;
+  chapterText: string;
+  portionType: QuestionBlockType;
+  cell: ChapterPortionCell;
+  questionNumber: number;
+  config: PaperConfig;
+  avoidPrompts?: string[];
+}): Promise<GeneratedQuestionBlock> {
+  const {
+    chapterId,
+    chapterTitle,
+    chapterText,
+    portionType,
+    cell,
+    questionNumber,
+    config,
+    avoidPrompts = [],
+  } = options;
+
+  const isPoolType =
+    portionType === 'shortQuestions' ||
+    portionType === 'longQuestions' ||
+    portionType === 'scienceReasons' ||
+    portionType === 'numericalProblems' ||
+    portionType === 'referenceContext' ||
+    portionType === 'diagramLabel' ||
+    portionType === 'composition';
+
+  const attemptCount = isPoolType
+    ? Math.max(1, Math.min(cell.count, cell.attemptCount || cell.count))
+    : undefined;
+  const effectiveMultiplier = attemptCount ?? cell.count;
+  const totalMarks = roundScore(effectiveMultiplier * Math.max(0.5, cell.marksPerQuestion));
+
+  const blockId = `ch-${chapterId}-${portionType}`;
+  const blockCfg: QuestionBlockConfig = {
+    id: blockId,
+    type: portionType,
+    itemCount: portionType === 'centralIdea' ? 1 : Math.max(1, cell.count),
+    attemptCount,
+    hasOrChoice: Boolean(cell.hasOrChoice),
+    totalMarks,
+    lineLimit: cell.lineLimit ?? 0,
+  };
+
+  const res = await postApiJson<{ block?: RawGeneratedBlock }>(
+    '/api/gemini/chapter-portion',
+    {
+      chapterTitle,
+      chapterText: prepareClientSourceText(chapterText),
+      config,
+      block: blockCfg,
+      questionNumber,
+      avoidPrompts: avoidPrompts.slice(-60),
+    }
+  );
+
+  return hydrateGeneratedBlock(blockCfg, res.block, questionNumber);
+}
+
 export function syncPaperLegacyCollections(
   meta: PaperConfig,
   sections: GeneratedSection[]
@@ -512,6 +650,7 @@ export function syncPaperLegacyCollections(
         blk.type === 'longQuestions' ||
         blk.type === 'numericalProblems' ||
         blk.type === 'referenceContext' ||
+        blk.type === 'diagramLabel' ||
         blk.type === 'composition'
       ) {
         const denom = Math.max(1, blk.attemptCount || blk.subItems.length);

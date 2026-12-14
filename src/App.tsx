@@ -13,13 +13,17 @@ import {
   MAX_HARD_CHARS,
   MAX_RECOMMENDED_CHARS,
   syncLegacyCountsFromSections,
+  type ChapterItem,
+  type ChapterPortionPlan,
   type PaperConfig,
   type PaperData,
   type PaperLanguage,
   type PaperSectionConfig,
   type PaperTemplate,
   type PatternProfile,
+  type PortionGenerationTask,
   type QuestionCategory,
+  type SavedBlueprint,
   type SavedPaper,
   type SchoolSettings,
   type StudentPaperResult,
@@ -31,9 +35,11 @@ import { extractScannedPdfWithVision } from './utils/fileExtractor';
 import {
   ApiRequestError,
   detectSubjectFromFiles,
+  generateChapterPortion,
   generateExamPaper,
   regenerateSingleBlock,
   regenerateSinglePaperQuestion,
+  splitTextIntoChapters,
   syncPaperLegacyCollections,
 } from './services/geminiService';
 import {
@@ -41,7 +47,9 @@ import {
   deleteStudentResultFromDb,
   getAllSavedPapers,
   getAllStudentResults,
+  loadProjectStateFromDb,
   savePaperToDb,
+  saveProjectStateToDb,
   saveStudentResultToDb,
 } from './utils/storage';
 import {
@@ -62,9 +70,23 @@ import {
   saveRememberedSubjectSettings,
   updateSinglePatternProfile,
 } from './utils/patternProfiles';
+import {
+  applyBlueprintToChapters,
+  assemblePaperFromPortionTasks,
+  buildDefaultChaptersFromSources,
+  buildPortionTasks,
+  createBlueprintFromPlan,
+  createDefaultCell,
+  createInitialPortionPlan,
+  cutChaptersByMarkers,
+  deleteBlueprintById,
+  getDefaultPortionsForCategory,
+  loadBlueprints,
+} from './utils/chapterUtils';
 import { StepSourceMaterial } from './components/StepSourceMaterial';
+import { StepChapters } from './components/StepChapters';
 import { StepPaperDetails } from './components/StepPaperDetails';
-import { StepMarksSetup } from './components/StepMarksSetup';
+import { ChapterPortionPlanner } from './components/ChapterPortionPlanner';
 import { ExamPaperView } from './components/ExamPaperView';
 import { CheckPapersWorkspace } from './components/CheckPapersWorkspace';
 import { ResultsDashboard } from './components/ResultsDashboard';
@@ -72,13 +94,14 @@ import { SchoolSettingsPage } from './components/SchoolSettingsPage';
 import { PatternSettingsPage } from './components/PatternSettingsPage';
 
 type AppTab = 'generate' | 'check' | 'results' | 'patterns' | 'settings';
-type WizardStep = 1 | 2 | 3 | 4;
+type WizardStep = 1 | 2 | 3 | 4 | 5;
 
 const STEPS: Array<{ num: WizardStep; label: string }> = [
   { num: 1, label: 'Upload & Detect' },
-  { num: 2, label: 'Quick Setup' },
-  { num: 3, label: 'Sections & Marks' },
-  { num: 4, label: 'Exam Paper' },
+  { num: 2, label: 'Chapters' },
+  { num: 3, label: 'Quick Setup' },
+  { num: 4, label: 'Chapter Planner' },
+  { num: 5, label: 'Exam Paper' },
 ];
 
 export default function App() {
@@ -91,6 +114,9 @@ export default function App() {
   const [patternProfiles, setPatternProfiles] = useState<PatternProfile[]>(() =>
     loadPatternProfiles()
   );
+  const [blueprints, setBlueprints] = useState<SavedBlueprint[]>(() =>
+    loadBlueprints()
+  );
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>('');
 
   const [activeTab, setActiveTab] = useState<AppTab>('generate');
@@ -100,6 +126,16 @@ export default function App() {
   const [config, setConfig] = useState<PaperConfig>(() =>
     buildConfigFromSchoolSettings(loadSchoolSettings(), 'Urdu')
   );
+
+  // Chapter-wise Paper Builder state
+  const [chapters, setChapters] = useState<ChapterItem[]>([]);
+  const [portionPlan, setPortionPlan] = useState<ChapterPortionPlan | null>(null);
+  const [plannerMode, setPlannerMode] = useState<'chapter' | 'whole'>('chapter');
+  const [isSplittingChapters, setIsSplittingChapters] = useState(false);
+  const [splittingChapterId, setSplittingChapterId] = useState<string | null>(null);
+  const [portionTasks, setPortionTasks] = useState<PortionGenerationTask[]>([]);
+  const lastChaptersKeyRef = useRef<string>('');
+  const projectHydratedRef = useRef<boolean>(false);
 
   // Auto-detection state
   const [detectionResult, setDetectionResult] =
@@ -127,9 +163,10 @@ export default function App() {
   useEffect(() => {
     let active = true;
     const loadStored = async () => {
-      const [papers, results] = await Promise.all([
+      const [papers, results, savedProject] = await Promise.all([
         getAllSavedPapers(),
         getAllStudentResults(),
+        loadProjectStateFromDb(),
       ]);
       if (!active) return;
       setSavedPapers(papers);
@@ -137,6 +174,33 @@ export default function App() {
       if (papers.length > 0) {
         setSelectedPaperId(papers[0].id);
       }
+      if (savedProject) {
+        if (savedProject.uploadedFiles?.length) {
+          setUploadedFiles(savedProject.uploadedFiles);
+        }
+        if (savedProject.pastedText) {
+          setPastedText(savedProject.pastedText);
+        }
+        if (savedProject.chapters?.length) {
+          setChapters(savedProject.chapters);
+        }
+        if (savedProject.portionPlan) {
+          setPortionPlan(savedProject.portionPlan);
+        }
+        if (savedProject.config) {
+          setConfig(savedProject.config);
+        }
+        if (savedProject.detectionResult) {
+          setDetectionResult(savedProject.detectionResult);
+        }
+        if (savedProject.plannerMode) {
+          setPlannerMode(savedProject.plannerMode);
+        }
+        if (savedProject.chaptersKey) {
+          lastChaptersKeyRef.current = savedProject.chaptersKey;
+        }
+      }
+      projectHydratedRef.current = true;
     };
     void loadStored();
     return () => {
@@ -169,6 +233,11 @@ export default function App() {
   };
 
   const combinedSourceText = useMemo(() => {
+    if (chapters.length > 0) {
+      return chapters
+        .map((ch, idx) => `--- CHAPTER ${idx + 1}: ${ch.title} ---\n${ch.text}`)
+        .join('\n\n');
+    }
     const parts: string[] = [];
     for (const file of uploadedFiles) {
       if (file.status === 'ready' && file.content.trim()) {
@@ -181,7 +250,7 @@ export default function App() {
       parts.push(`--- PASTED NOTES ---\n${pastedText.trim()}`);
     }
     return parts.join('\n\n');
-  }, [uploadedFiles, pastedText]);
+  }, [chapters, uploadedFiles, pastedText]);
 
   const totalChars = combinedSourceText.length;
   const totalWords = useMemo(() => {
@@ -314,6 +383,184 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [detectionKey, uploadedFiles, pastedText, runAutoDetection]);
 
+  // Build chapters automatically when source files or pasted text change
+  const chaptersSourceKey = useMemo(
+    () =>
+      detectionInputs
+        .map((d) => `${d.fileId}:${d.fileName}:${d.content.length}`)
+        .join('\n|\n'),
+    [detectionInputs]
+  );
+
+  const rebuildChaptersFromSources = useCallback(
+    async (allowAiAutoSplit: boolean) => {
+      const defaults = buildDefaultChaptersFromSources(uploadedFiles, pastedText);
+      if (defaults.length === 0) {
+        setChapters([]);
+        setPortionPlan(null);
+        setPortionTasks([]);
+        return;
+      }
+
+      setChapters(defaults);
+      setPortionTasks([]);
+
+      if (allowAiAutoSplit && defaults.length === 1 && defaults[0].charCount > 1500) {
+        setIsSplittingChapters(true);
+        setSplittingChapterId(defaults[0].id);
+        try {
+          const markers = await splitTextIntoChapters(
+            defaults[0].text,
+            defaults[0].sourceFileName
+          );
+          if (markers.length > 1) {
+            const splitList = cutChaptersByMarkers(
+              defaults[0].text,
+              markers,
+              defaults[0].sourceFileName
+            );
+            if (splitList.length > 1) {
+              setChapters(splitList);
+            }
+          }
+        } catch (err) {
+          console.warn('[Auto Paper Generator] Auto chapter split skipped:', err);
+        } finally {
+          setIsSplittingChapters(false);
+          setSplittingChapterId(null);
+        }
+      }
+    },
+    [uploadedFiles, pastedText]
+  );
+
+  useEffect(() => {
+    if (!projectHydratedRef.current) return;
+    if (!chaptersSourceKey) {
+      lastChaptersKeyRef.current = '';
+      setChapters([]);
+      setPortionPlan(null);
+      setPortionTasks([]);
+      return;
+    }
+    if (chaptersSourceKey === lastChaptersKeyRef.current) {
+      return;
+    }
+    lastChaptersKeyRef.current = chaptersSourceKey;
+    const hasOnlyPasted =
+      uploadedFiles.filter((f) => f.status === 'ready' && f.content.trim())
+        .length === 0 && pastedText.trim().length > 0;
+    const timer = window.setTimeout(() => {
+      void rebuildChaptersFromSources(true);
+    }, hasOnlyPasted ? 850 : 150);
+    return () => window.clearTimeout(timer);
+  }, [chaptersSourceKey, uploadedFiles, pastedText, rebuildChaptersFromSources]);
+
+  // Keep Chapter x Portion plan synchronized with active chapters and subject category
+  const activePortionPlan = useMemo<ChapterPortionPlan>(() => {
+    const category = config.category || 'linguistic';
+    if (!portionPlan) {
+      return createInitialPortionPlan(chapters, category, config);
+    }
+    const basePortions =
+      portionPlan.portions.length > 0
+        ? portionPlan.portions
+        : getDefaultPortionsForCategory(category, config);
+    const syncedCells: ChapterPortionPlan['cells'] = {};
+    for (const ch of chapters) {
+      const existingRow = portionPlan.cells[ch.id] || {};
+      syncedCells[ch.id] = {};
+      for (const p of basePortions) {
+        syncedCells[ch.id][p] = existingRow[p] || createDefaultCell(p);
+      }
+    }
+    return { portions: basePortions, cells: syncedCells };
+  }, [chapters, config, portionPlan]);
+
+  // Keep config.chapters synced with Chapter titles
+  const handleUpdateChapters = (nextChapters: ChapterItem[]) => {
+    setChapters(nextChapters);
+    setPortionTasks([]);
+    const joinedTitles = nextChapters.map((c) => c.title.trim()).filter(Boolean).join(', ');
+    if (joinedTitles) {
+      setConfig((prev) => ({ ...prev, chapters: joinedTitles }));
+    }
+  };
+
+  const handleAiSplitSingleChapter = async (chapterId: string) => {
+    const target = chapters.find((c) => c.id === chapterId);
+    if (!target) return;
+    setErrorMsg('');
+    setRetryAction(null);
+    setIsSplittingChapters(true);
+    setSplittingChapterId(chapterId);
+    try {
+      const markers = await splitTextIntoChapters(
+        target.text,
+        target.sourceFileName,
+        true
+      );
+      if (markers.length <= 1) {
+        setErrorMsg(
+          `Only 1 section/chapter was detected inside "${target.title}". You can use "Manual Split" to divide it at a specific line.`
+        );
+        return;
+      }
+      const splitList = cutChaptersByMarkers(
+        target.text,
+        markers,
+        target.sourceFileName
+      );
+      if (splitList.length <= 1) {
+        setErrorMsg(
+          `Could not locate multiple headings inside "${target.title}". Try "Manual Split" to divide it manually.`
+        );
+        return;
+      }
+      const idx = chapters.findIndex((c) => c.id === chapterId);
+      const next = [...chapters];
+      next.splice(idx, 1, ...splitList);
+      handleUpdateChapters(next);
+    } catch (err) {
+      applyApiError(
+        err,
+        `Could not split "${target.title}" with AI. Please try Manual Split or Try again.`,
+        () => void handleAiSplitSingleChapter(chapterId)
+      );
+    } finally {
+      setIsSplittingChapters(false);
+      setSplittingChapterId(null);
+    }
+  };
+
+  // Persist active project state to IndexedDB cleanly (debounced)
+  useEffect(() => {
+    if (!projectHydratedRef.current) return;
+    const timer = window.setTimeout(() => {
+      void saveProjectStateToDb({
+        id: 'active_project',
+        updatedAt: new Date().toISOString(),
+        uploadedFiles,
+        pastedText,
+        chapters,
+        portionPlan: activePortionPlan,
+        config,
+        detectionResult,
+        plannerMode,
+        chaptersKey: lastChaptersKeyRef.current,
+      });
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [
+    uploadedFiles,
+    pastedText,
+    chapters,
+    activePortionPlan,
+    config,
+    detectionResult,
+    plannerMode,
+  ]);
+
   const handleUpdateDetection = (patch: Partial<SubjectDetectionResult>) => {
     setDetectionResult((prev) => {
       const base: SubjectDetectionResult = prev || {
@@ -402,8 +649,8 @@ export default function App() {
   };
 
   const handleChangeCategory = (category: SubjectCategory) => {
-    setConfig((prev) =>
-      applyDetectionAndProfileToConfig({
+    setConfig((prev) => {
+      const updated = applyDetectionAndProfileToConfig({
         currentConfig: prev,
         schoolSettings,
         profiles: patternProfiles,
@@ -419,8 +666,10 @@ export default function App() {
         classLevelGuess: prev.className,
         contentType: prev.contentType,
         useRemembered: false,
-      })
-    );
+      });
+      setPortionPlan(createInitialPortionPlan(chapters, category, updated));
+      return updated;
+    });
     setDetectionResult((prev) => (prev ? { ...prev, category } : prev));
   };
 
@@ -522,7 +771,7 @@ export default function App() {
       });
     });
     setActiveTab('generate');
-    setStep(combinedSourceText.trim() ? 3 : 1);
+    setStep(combinedSourceText.trim() ? 4 : 1);
   };
 
   const handleSelectTemplate = (templateId: string) => {
@@ -637,7 +886,7 @@ export default function App() {
   const goToStep = (target: WizardStep) => {
     setErrorMsg('');
     setRetryAction(null);
-    if (target > 1 && !combinedSourceText.trim()) {
+    if (target > 1 && !combinedSourceText.trim() && chapters.length === 0) {
       const hasScannedOnly = uploadedFiles.some(
         (f) => f.status === 'scanned' || f.status === 'extracting_vision'
       );
@@ -654,7 +903,11 @@ export default function App() {
       );
       return;
     }
-    if (target > 2) {
+    if (target > 2 && chapters.length === 0) {
+      setErrorMsg('Please add at least one chapter before continuing.');
+      return;
+    }
+    if (target > 3) {
       if (
         !config.schoolName.trim() ||
         !config.className.trim() ||
@@ -668,8 +921,12 @@ export default function App() {
         return;
       }
     }
-    if (target === 4 && !paperData) {
-      void generatePaper();
+    if (target === 5 && !paperData) {
+      if (plannerMode === 'chapter') {
+        void handleGeneratePortionByPortion();
+      } else {
+        void generatePaper();
+      }
       return;
     }
     setStep(target);
@@ -715,7 +972,7 @@ export default function App() {
       );
       setPaperData(generated);
       setCurrentSavedPaperId(null);
-      setStep(4);
+      setStep(5);
     } catch (err) {
       applyApiError(
         err,
@@ -726,6 +983,186 @@ export default function App() {
       setIsGenerating(false);
       setGenerationStatus('');
     }
+  };
+
+  const runTaskSequence = async (
+    initialTasks: PortionGenerationTask[],
+    taskIdsToRun: string[],
+    activeConfig: PaperConfig
+  ) => {
+    const targetSet = new Set(taskIdsToRun);
+    let working = [...initialTasks];
+    const accumulatedPrompts: string[] = [];
+
+    // Seed avoidPrompts from already-done tasks so retries never duplicate earlier portions
+    working.forEach((t) => {
+      if (t.status === 'done' && t.generatedBlock) {
+        t.generatedBlock.subItems.forEach((si) => {
+          if (si.prompt?.trim()) accumulatedPrompts.push(si.prompt.trim().slice(0, 120));
+        });
+      }
+    });
+
+    setIsGenerating(true);
+    setErrorMsg('');
+    setRetryAction(null);
+
+    try {
+      for (let i = 0; i < working.length; i++) {
+        const task = working[i];
+        if (!targetSet.has(task.id)) continue;
+
+        const ch = chapters.find((c) => c.id === task.chapterId);
+        if (!ch || !ch.text.trim()) {
+          working = working.map((t) =>
+            t.id === task.id
+              ? { ...t, status: 'failed', error: 'Chapter text is missing.' }
+              : t
+          );
+          setPortionTasks(working);
+          continue;
+        }
+
+        working = working.map((t) =>
+          t.id === task.id ? { ...t, status: 'generating', error: undefined } : t
+        );
+        setPortionTasks(working);
+        setGenerationStatus(
+          `Generating ${task.chapterTitle} — ${task.portionType} (${
+            working.filter((t) => t.status === 'done').length + 1
+          }/${working.length})...`
+        );
+
+        try {
+          const generatedBlock = await generateChapterPortion({
+            chapterId: ch.id,
+            chapterTitle: ch.title,
+            chapterText: ch.text,
+            portionType: task.portionType,
+            cell: task.cell,
+            questionNumber: task.questionNumber,
+            config: activeConfig,
+            avoidPrompts: accumulatedPrompts,
+          });
+
+          generatedBlock.subItems.forEach((si) => {
+            if (si.prompt?.trim()) {
+              accumulatedPrompts.push(si.prompt.trim().slice(0, 120));
+            }
+          });
+
+          working = working.map((t) =>
+            t.id === task.id
+              ? { ...t, status: 'done', generatedBlock, error: undefined }
+              : t
+          );
+          setPortionTasks(working);
+        } catch (err) {
+          const errMsg =
+            err instanceof Error
+              ? err.message
+              : 'Failed to generate this portion. Click Retry.';
+          working = working.map((t) =>
+            t.id === task.id ? { ...t, status: 'failed', error: errMsg } : t
+          );
+          setPortionTasks(working);
+        }
+      }
+
+      const failedTasks = working.filter((t) => t.status === 'failed');
+      const doneTasks = working.filter((t) => t.status === 'done' && t.generatedBlock);
+      if (failedTasks.length === 0 && doneTasks.length > 0) {
+        const assembled = assemblePaperFromPortionTasks(
+          working,
+          activeConfig,
+          chapters
+        );
+        setPaperData(assembled);
+        setCurrentSavedPaperId(null);
+        setStep(5);
+      } else if (failedTasks.length > 0) {
+        setErrorMsg(
+          `${failedTasks.length} portion(s) failed to generate. Your completed ${doneTasks.length} portion(s) are saved — click Retry on the failed item(s) below.`
+        );
+      }
+    } finally {
+      setIsGenerating(false);
+      setGenerationStatus('');
+    }
+  };
+
+  const handleGeneratePortionByPortion = async () => {
+    const tasks = buildPortionTasks(chapters, activePortionPlan, 1);
+    if (tasks.length === 0) {
+      setErrorMsg('Please tick at least one Chapter × Portion cell before generating.');
+      return;
+    }
+
+    const enrichedConfig: PaperConfig = {
+      ...config,
+      schoolLogoDataUrl: config.schoolLogoDataUrl || schoolSettings.logoDataUrl,
+      chapters: chapters.map((c) => c.title).join(', '),
+    };
+    saveRememberedSubjectSettings(enrichedConfig);
+    setPortionTasks(tasks);
+    await runTaskSequence(
+      tasks,
+      tasks.map((t) => t.id),
+      enrichedConfig
+    );
+  };
+
+  const handleRetrySingleTask = async (taskId: string) => {
+    if (isGenerating || portionTasks.length === 0) return;
+    const enrichedConfig: PaperConfig = {
+      ...config,
+      schoolLogoDataUrl: config.schoolLogoDataUrl || schoolSettings.logoDataUrl,
+    };
+    await runTaskSequence(portionTasks, [taskId], enrichedConfig);
+  };
+
+  const handleRetryAllFailedTasks = async () => {
+    if (isGenerating || portionTasks.length === 0) return;
+    const failedIds = portionTasks
+      .filter((t) => t.status === 'failed' || t.status === 'waiting')
+      .map((t) => t.id);
+    if (failedIds.length === 0) return;
+    const enrichedConfig: PaperConfig = {
+      ...config,
+      schoolLogoDataUrl: config.schoolLogoDataUrl || schoolSettings.logoDataUrl,
+    };
+    await runTaskSequence(portionTasks, failedIds, enrichedConfig);
+  };
+
+  const handleOpenAssembledPaper = () => {
+    const assembled = assemblePaperFromPortionTasks(portionTasks, config, chapters);
+    setPaperData(assembled);
+    setCurrentSavedPaperId(null);
+    setStep(5);
+  };
+
+  const handleSaveBlueprint = (name: string) => {
+    const nextList = createBlueprintFromPlan(name, chapters, activePortionPlan, config);
+    setBlueprints(nextList);
+  };
+
+  const handleLoadBlueprint = (blueprintId: string) => {
+    const found = blueprints.find((b) => b.id === blueprintId);
+    if (!found) return;
+    const nextPlan = applyBlueprintToChapters(found, chapters);
+    setPortionPlan(nextPlan);
+    setPortionTasks([]);
+    setConfig((prev) => ({
+      ...prev,
+      examTerm: found.examTerm,
+      customTerm: found.customTerm,
+      marksBox: { ...found.marksBox },
+      totalMarks: found.marksBox.w,
+    }));
+  };
+
+  const handleDeleteBlueprint = (blueprintId: string) => {
+    setBlueprints(deleteBlueprintById(blueprintId));
   };
 
   const handleQuickGenerate = async () => {
@@ -1015,6 +1452,7 @@ export default function App() {
     setErrorMsg('');
     setRetryAction(null);
     setPaperData(null);
+    setPortionTasks([]);
     setCurrentSavedPaperId(null);
     setStep(1);
     setActiveTab('generate');
@@ -1123,10 +1561,10 @@ export default function App() {
           </nav>
 
           <div className="flex items-center gap-2 shrink-0">
-            {activeTab === 'generate' && paperData && step !== 4 ? (
+            {activeTab === 'generate' && paperData && step !== 5 ? (
               <button
                 type="button"
-                onClick={() => setStep(4)}
+                onClick={() => setStep(5)}
                 className="px-3.5 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
               >
                 View Paper
@@ -1260,7 +1698,7 @@ export default function App() {
             {/* Compact Wizard Step Sub-Bar */}
             <div className="no-print flex items-center gap-2 sm:gap-5 pb-3 border-b border-slate-200 overflow-x-auto text-xs sm:text-sm">
               {STEPS.map((s) => {
-                const reachable = s.num <= step || (s.num === 4 && Boolean(paperData));
+                const reachable = s.num <= step || (s.num === 5 && Boolean(paperData));
                 const active = step === s.num;
                 return (
                   <button
@@ -1283,7 +1721,7 @@ export default function App() {
             </div>
 
             {/* Large Text Warning Banner */}
-            {largeTextWarning && step !== 4 && (
+            {largeTextWarning && step !== 5 && (
               <div className="no-print p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 flex items-start gap-3">
                 <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
                 <div className="flex-1 text-sm">{largeTextWarning}</div>
@@ -1321,6 +1759,19 @@ export default function App() {
             )}
 
             {step === 2 && (
+              <StepChapters
+                chapters={chapters}
+                isSplitting={isSplittingChapters}
+                splittingChapterId={splittingChapterId}
+                onUpdateChapters={handleUpdateChapters}
+                onAiSplitChapter={(chId) => void handleAiSplitSingleChapter(chId)}
+                onResetChaptersFromSources={() => void rebuildChaptersFromSources(true)}
+                onBack={() => setStep(1)}
+                onNext={() => goToStep(3)}
+              />
+            )}
+
+            {step === 3 && (
               <StepPaperDetails
                 config={config}
                 marksBreakdown={marksBreakdown}
@@ -1336,30 +1787,47 @@ export default function App() {
                 onChangeLanguage={handleChangeLanguage}
                 onChangeCategory={handleChangeCategory}
                 onUpdateMarksBox={handleUpdateMarksBox}
-                onBack={() => setStep(1)}
-                onNext={() => goToStep(3)}
+                onBack={() => setStep(2)}
+                onNext={() => goToStep(4)}
                 onGenerateNow={() => void generatePaper()}
               />
             )}
 
-            {step === 3 && (
-              <StepMarksSetup
+            {step === 4 && (
+              <ChapterPortionPlanner
+                mode={plannerMode}
+                onChangeMode={setPlannerMode}
+                chapters={chapters}
+                plan={activePortionPlan}
                 config={config}
                 marksBreakdown={marksBreakdown}
                 templates={templates}
                 selectedTemplateId={selectedTemplateId}
+                blueprints={blueprints}
+                portionTasks={portionTasks}
                 isGenerating={isGenerating}
                 generationStatus={generationStatus}
-                onUpdateSections={handleUpdateSections}
+                onUpdatePlan={(next) => {
+                  setPortionPlan(next);
+                  setPortionTasks([]);
+                }}
                 onSyncWrittenMarks={handleSyncWrittenMarks}
+                onUpdateSections={handleUpdateSections}
                 onSaveTemplate={handleSaveTemplate}
                 onDuplicateTemplate={handleDuplicateTemplate}
-                onBack={() => setStep(2)}
-                onGenerate={() => void generatePaper()}
+                onSaveBlueprint={handleSaveBlueprint}
+                onLoadBlueprint={handleLoadBlueprint}
+                onDeleteBlueprint={handleDeleteBlueprint}
+                onGeneratePortionByPortion={() => void handleGeneratePortionByPortion()}
+                onRetrySingleTask={(taskId) => void handleRetrySingleTask(taskId)}
+                onRetryAllFailed={() => void handleRetryAllFailedTasks()}
+                onOpenAssembledPaper={handleOpenAssembledPaper}
+                onGenerateWholeSections={() => void generatePaper()}
+                onBack={() => setStep(3)}
               />
             )}
 
-            {step === 4 && paperData && (
+            {step === 5 && paperData && (
               <ExamPaperView
                 paperData={paperData}
                 schoolSettings={schoolSettings}
@@ -1374,8 +1842,12 @@ export default function App() {
                   }
                   switchTab('check');
                 }}
-                onBackToSetup={() => setStep(3)}
-                onRegeneratePaper={() => void generatePaper()}
+                onBackToSetup={() => setStep(4)}
+                onRegeneratePaper={() =>
+                  plannerMode === 'chapter' && portionTasks.length > 0
+                    ? void handleGeneratePortionByPortion()
+                    : void generatePaper()
+                }
                 onRegenerateBlock={(secId, blkId) =>
                   void handleRegenerateBlock(secId, blkId)
                 }

@@ -46,6 +46,7 @@ export type QuestionBlockType =
   | 'matchColumns'
   | 'numericalProblems'
   | 'scienceReasons'
+  | 'diagramLabel'
   | 'referenceContext';
 
 export interface MarksBox {
@@ -584,6 +585,22 @@ export const QUESTION_BLOCK_CATALOG: QuestionBlockTypeMeta[] = [
     defaultMarks: 15,
     defaultLineLimit: 4,
     supportsAttemptCount: true,
+    supportsLineLimit: true,
+  },
+  {
+    type: 'diagramLabel',
+    label: 'Diagram / Labeling',
+    urduLabel: 'خاکہ اور لیبلنگ',
+    sindhiLabel: 'شڪل ۽ ليبلنگ',
+    categoryGroup: 'General & STEM',
+    defaultUrduHeading: 'درج ذیل خاکوں سے متعلق سوالات کے جوابات دیں یا اجزاء کے نام (لیبل) تحریر کریں۔',
+    defaultSindhiHeading: 'هيٺ ڏنل شڪلين جا حصا سڃاڻو يا لاڳاپيل سوال حل ڪريو.',
+    defaultEnglishHeading: 'Answer the following diagram / labeling questions based on the text.',
+    defaultItemCount: 2,
+    defaultMarks: 8,
+    defaultLineLimit: 5,
+    supportsAttemptCount: true,
+    supportsOrChoice: true,
     supportsLineLimit: true,
   },
   {
@@ -1255,3 +1272,69 @@ export function computeSubjectiveTotals(
     longAttemptedCount: longEntries.filter((e) => e.attempted || e.marksObtained > 0).length,
   };
 }
+
+export interface ChapterItem {
+  id: string;
+  title: string;
+  text: string;
+  sourceFileName?: string;
+  wordCount: number;
+  charCount: number;
+}
+
+export interface ChapterPortionCell {
+  enabled: boolean;
+  count: number;
+  attemptCount?: number;
+  marksPerQuestion: number;
+  lineLimit?: number;
+  hasOrChoice?: boolean;
+}
+
+export interface ChapterPortionPlan {
+  portions: QuestionBlockType[];
+  cells: Record<string, Record<string, ChapterPortionCell>>;
+}
+
+export interface SavedBlueprint {
+  id: string;
+  name: string;
+  category: SubjectCategory;
+  language: PaperLanguage;
+  className: string;
+  subject: string;
+  examTerm: ExamTermOption;
+  customTerm: string;
+  marksBox: MarksBox;
+  portions: QuestionBlockType[];
+  chapterTemplates: Array<Record<string, ChapterPortionCell>>;
+  updatedAt: string;
+}
+
+export type PortionTaskStatus = 'waiting' | 'generating' | 'done' | 'failed';
+
+export interface PortionGenerationTask {
+  id: string;
+  chapterId: string;
+  chapterTitle: string;
+  portionType: QuestionBlockType;
+  cell: ChapterPortionCell;
+  questionNumber: number;
+  status: PortionTaskStatus;
+  error?: string;
+  generatedBlock?: GeneratedQuestionBlock;
+}
+
+export interface PersistedProjectState {
+  id: 'active_project';
+  updatedAt: string;
+  uploadedFiles: UploadedTextFile[];
+  pastedText: string;
+  chapters: ChapterItem[];
+  portionPlan: ChapterPortionPlan | null;
+  config: PaperConfig;
+  detectionResult: SubjectDetectionResult | null;
+  plannerMode: 'chapter' | 'whole';
+  chaptersKey: string;
+}
+

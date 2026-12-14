@@ -1,12 +1,14 @@
-import type { SavedPaper, StudentPaperResult } from '../types/paper';
+import type { PersistedProjectState, SavedPaper, StudentPaperResult } from '../types/paper';
 
 const DB_NAME = 'auto_paper_generator_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const PAPERS_STORE = 'saved_papers';
 const RESULTS_STORE = 'student_results';
+const PROJECT_STORE = 'project_state';
 
 const LS_PAPERS_KEY = 'apg_saved_papers_v1';
 const LS_RESULTS_KEY = 'apg_student_results_v1';
+const LS_PROJECT_KEY = 'apg_project_state_v1';
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -24,6 +26,9 @@ function openDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(RESULTS_STORE)) {
         const store = db.createObjectStore(RESULTS_STORE, { keyPath: 'id' });
         store.createIndex('paperId', 'paperId', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(PROJECT_STORE)) {
+        db.createObjectStore(PROJECT_STORE, { keyPath: 'id' });
       }
     };
     request.onsuccess = () => resolve(request.result);
@@ -175,3 +180,53 @@ export async function deleteStudentResultFromDb(resultId: string): Promise<void>
     );
   }
 }
+
+export async function saveProjectStateToDb(state: PersistedProjectState): Promise<void> {
+  const sanitized: PersistedProjectState = {
+    ...state,
+    uploadedFiles: state.uploadedFiles.map((f) => ({
+      ...f,
+      rawFile: undefined,
+    })),
+  };
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(PROJECT_STORE, 'readwrite');
+      tx.objectStore(PROJECT_STORE).put(sanitized);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    try {
+      window.localStorage.setItem(LS_PROJECT_KEY, JSON.stringify(sanitized));
+    } catch {
+      // ignore localStorage quota errors
+    }
+  }
+}
+
+export async function loadProjectStateFromDb(): Promise<PersistedProjectState | null> {
+  try {
+    const db = await openDb();
+    const record = await new Promise<PersistedProjectState | null>((resolve, reject) => {
+      const tx = db.transaction(PROJECT_STORE, 'readonly');
+      const req = tx.objectStore(PROJECT_STORE).get('active_project');
+      req.onsuccess = () => resolve((req.result as PersistedProjectState) || null);
+      req.onerror = () => reject(req.error);
+    });
+    if (record) return record;
+  } catch {
+    // fall through to localStorage
+  }
+
+  try {
+    const raw = window.localStorage.getItem(LS_PROJECT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PersistedProjectState;
+    return parsed && parsed.id === 'active_project' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+

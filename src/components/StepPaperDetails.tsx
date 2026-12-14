@@ -549,7 +549,7 @@ export const StepPaperDetails: React.FC<StepPaperDetailsProps> = ({
             disabled={isGenerating}
             className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-semibold text-sm transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
           >
-            <span>Customize Sections &amp; Marks</span>
+            <span>Next: Chapter × Portion Planner</span>
             <ArrowRight className="w-4 h-4" />
           </button>
 
