@@ -1,23 +1,20 @@
-import {
-  ensureResHelpers,
-  type ApiRequest,
-  type ApiResponse,
-} from './_lib/geminiServer.js';
+import type { IncomingMessage, ServerResponse } from 'http';
 
-export const config = {
-  maxDuration: 60,
-};
+interface HealthResponse extends ServerResponse {
+  status?: (statusCode: number) => HealthResponse;
+  json?: (body: unknown) => void;
+}
 
-export default async function handler(req: ApiRequest, rawRes: ApiResponse) {
-  const res = ensureResHelpers(rawRes);
-  if (req.method !== 'GET') {
-    res.setHeader('Allow', 'GET');
-    res.status(405).json({ error: 'Method not allowed. Use GET.' });
-    return;
+export default function handler(_req: IncomingMessage, res: HealthResponse) {
+  const payload = { ok: true, hasKey: Boolean(process.env.GEMINI_API_KEY) };
+  if (typeof res.status === 'function') {
+    const out = res.status(200);
+    if (typeof out?.json === 'function') {
+      out.json(payload);
+      return;
+    }
   }
-
-  res.status(200).json({
-    ok: true,
-    hasKey: Boolean(process.env.GEMINI_API_KEY),
-  });
+  res.statusCode = 200;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(payload));
 }
