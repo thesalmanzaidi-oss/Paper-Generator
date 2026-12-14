@@ -14,13 +14,27 @@ function vercelApiDevPlugin(): Plugin {
         const cleanPath = (req.url || '/').split('?')[0].replace(/^\/+/, '');
         const normalized = cleanPath.replace(/[^a-zA-Z0-9/_-]/g, '');
         const apiRoot = path.resolve(__dirname, 'api');
-        const targetFile = path.resolve(apiRoot, `${normalized}.ts`);
+        let targetFile = path.resolve(apiRoot, `${normalized}.ts`);
+        const dynamicMatch = normalized.match(/^gemini\/([^/]+)$/);
 
-        if (
-          !normalized ||
-          !targetFile.startsWith(apiRoot + path.sep) ||
-          !fs.existsSync(targetFile)
-        ) {
+        if (!normalized || !targetFile.startsWith(apiRoot + path.sep)) {
+          res.statusCode = 404;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end(JSON.stringify({error: 'API route not found.'}));
+          return;
+        }
+
+        if (!fs.existsSync(targetFile) && dynamicMatch) {
+          const dynamicFile = path.resolve(apiRoot, 'gemini', '[action].ts');
+          if (fs.existsSync(dynamicFile)) {
+            targetFile = dynamicFile;
+            (req as typeof req & {query?: Record<string, string>}).query = {
+              action: dynamicMatch[1],
+            };
+          }
+        }
+
+        if (!fs.existsSync(targetFile)) {
           res.statusCode = 404;
           res.setHeader('Content-Type', 'application/json; charset=utf-8');
           res.end(JSON.stringify({error: 'API route not found.'}));

@@ -1,20 +1,14 @@
 import { Type, type Schema } from '@google/genai';
-import type { PaperLanguage, QuestionBlockType, SubjectCategory } from '../_lib/types.js';
+import type { PaperLanguage, QuestionBlockType, SubjectCategory } from '../types.js';
 import {
   callGeminiJsonServer,
-  ensureResHelpers,
   MODEL_CANDIDATES,
   parseJsonBody,
   prepareSourceTextForPrompt,
-  requirePostMethod,
   sendError,
   type ApiRequest,
   type ApiResponse,
-} from '../_lib/geminiServer.js';
-
-export const config = {
-  maxDuration: 60,
-};
+} from '../geminiServer.js';
 
 const ALLOWED_BLOCK_TYPES: QuestionBlockType[] = [
   'comprehension',
@@ -117,10 +111,10 @@ const LEARN_PATTERN_SCHEMA: Schema = {
   ],
 };
 
-export default async function handler(req: ApiRequest, rawRes: ApiResponse) {
-  const res = ensureResHelpers(rawRes);
-  if (!requirePostMethod(req, res)) return;
-
+export async function handleLearnPattern(
+  req: ApiRequest,
+  res: ApiResponse
+): Promise<void> {
   try {
     const { sampleText, fileName } = await parseJsonBody<{
       sampleText?: string;
@@ -234,7 +228,10 @@ ${prepared}
       subjectHint: (raw.subjectHint || '').trim().toLowerCase(),
       defaultTotalMarks: computedMarks || Number(raw.defaultTotalMarks) || 80,
       defaultTimeAllowed: (raw.defaultTimeAllowed || '2 Hours').trim(),
-      summary: (raw.summary || 'Learned sections, question types, and marks from uploaded Word paper.').trim(),
+      summary: (
+        raw.summary ||
+        'Learned sections, question types, and marks from uploaded Word paper.'
+      ).trim(),
       sections,
     });
   } catch (err) {

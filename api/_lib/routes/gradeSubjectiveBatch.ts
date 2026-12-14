@@ -1,25 +1,19 @@
 import type { Part } from '@google/genai';
-import type { PaperConfig, SheetPageImage } from '../_lib/types.js';
+import type { PaperConfig, SheetPageImage } from '../types.js';
 import {
   callGeminiJsonServer,
   dataUrlToInlinePart,
-  ensureResHelpers,
   parseJsonBody,
-  requirePostMethod,
   sendError,
   SUBJECTIVE_GRADE_SCHEMA,
   type ApiRequest,
   type ApiResponse,
-} from '../_lib/geminiServer.js';
+} from '../geminiServer.js';
 
-export const config = {
-  maxDuration: 60,
-};
-
-export default async function handler(req: ApiRequest, rawRes: ApiResponse) {
-  const res = ensureResHelpers(rawRes);
-  if (!requirePostMethod(req, res)) return;
-
+export async function handleGradeSubjectiveBatch(
+  req: ApiRequest,
+  res: ApiResponse
+): Promise<void> {
   try {
     const { pages, meta, targets } = await parseJsonBody<{
       pages?: SheetPageImage[];

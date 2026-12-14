@@ -1,28 +1,22 @@
 import type { Schema } from '@google/genai';
-import type { PaperConfig, QuestionCategory } from '../_lib/types.js';
+import type { PaperConfig, QuestionCategory } from '../types.js';
 import {
   buildBasePromptHeader,
   callGeminiJsonServer,
-  ensureResHelpers,
   MCQ_ITEM_SCHEMA,
   normalizeCorrectOption,
   parseJsonBody,
-  requirePostMethod,
   sendError,
   SUBJ_ITEM_SCHEMA,
   TF_ITEM_SCHEMA,
   type ApiRequest,
   type ApiResponse,
-} from '../_lib/geminiServer.js';
+} from '../geminiServer.js';
 
-export const config = {
-  maxDuration: 60,
-};
-
-export default async function handler(req: ApiRequest, rawRes: ApiResponse) {
-  const res = ensureResHelpers(rawRes);
-  if (!requirePostMethod(req, res)) return;
-
+export async function handleRegenerateQuestion(
+  req: ApiRequest,
+  res: ApiResponse
+): Promise<void> {
   try {
     const {
       sourceText,
@@ -59,7 +53,11 @@ export default async function handler(req: ApiRequest, rawRes: ApiResponse) {
       fillInTheBlanks:
         '1 Fill-in-the-Blank question (using _____ for the blank, plus exact answer)',
       trueFalse: `1 True/False statement (with answer ${
-        paperConfig.language === 'Urdu' ? '"صحیح" or "غلط"' : '"True" or "False"'
+        paperConfig.language === 'Urdu'
+          ? '"صحیح" or "غلط"'
+          : paperConfig.language === 'Sindhi'
+          ? '"صحيح" or "غلط"'
+          : '"True" or "False"'
       })`,
       shortQuestions: '1 Short Answer Question with a concise 2-3 sentence model answer',
       longQuestions: '1 Long Answer Question with a structured brief key/rubric answer',

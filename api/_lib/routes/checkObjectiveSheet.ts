@@ -1,24 +1,18 @@
 import { Type, type Part, type Schema } from '@google/genai';
-import type { PaperConfig, SheetPageImage } from '../_lib/types.js';
+import type { PaperConfig, SheetPageImage } from '../types.js';
 import {
   callGeminiJsonServer,
   dataUrlToInlinePart,
-  ensureResHelpers,
   parseJsonBody,
-  requirePostMethod,
   sendError,
   type ApiRequest,
   type ApiResponse,
-} from '../_lib/geminiServer.js';
+} from '../geminiServer.js';
 
-export const config = {
-  maxDuration: 60,
-};
-
-export default async function handler(req: ApiRequest, rawRes: ApiResponse) {
-  const res = ensureResHelpers(rawRes);
-  if (!requirePostMethod(req, res)) return;
-
+export async function handleCheckObjectiveSheet(
+  req: ApiRequest,
+  res: ApiResponse
+): Promise<void> {
   try {
     const { pages, meta, counts } = await parseJsonBody<{
       pages?: SheetPageImage[];
@@ -43,8 +37,8 @@ Extract:
 2. MCQs (1 to ${Number(counts.mcqCount) || 0}): Look carefully at the filled/circled/ticked bubbles (A, B, C, or D) for each numbered row.
    - Return selectedOption as "A", "B", "C", "D", or "" if left blank or ambiguous.
    - Set confidence to "low" if a mark is faint, smudged, multiple bubbles look marked, or ambiguous; otherwise "high".
-3. True/False (1 to ${Number(counts.tfCount) || 0}): If present on the sheet, return "True", "False" (or "صحیح"/"غلط" if Urdu), or "" if blank.
-4. Fill in the Blanks (1 to ${Number(counts.fibCount) || 0}): If present on the sheet, transcribe the student's written answer verbatim (preserve Urdu script if written in Urdu).`,
+3. True/False (1 to ${Number(counts.tfCount) || 0}): If present on the sheet, return "True", "False" (or "صحیح"/"غلط" if Urdu, or "صحيح"/"غلط" if Sindhi), or "" if blank.
+4. Fill in the Blanks (1 to ${Number(counts.fibCount) || 0}): If present on the sheet, transcribe the student's written answer verbatim (preserve Urdu/Sindhi script if written in Urdu or Sindhi).`,
     });
 
     const schema: Schema = {

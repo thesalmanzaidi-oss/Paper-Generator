@@ -1,25 +1,19 @@
 import { Type } from '@google/genai';
-import type { PaperConfig } from '../_lib/types.js';
+import type { PaperConfig } from '../types.js';
 import {
   buildBasePromptHeader,
   callGeminiJsonServer,
-  ensureResHelpers,
   parseJsonBody,
-  requirePostMethod,
   sendError,
   SUBJ_ITEM_SCHEMA,
   type ApiRequest,
   type ApiResponse,
-} from '../_lib/geminiServer.js';
+} from '../geminiServer.js';
 
-export const config = {
-  maxDuration: 60,
-};
-
-export default async function handler(req: ApiRequest, rawRes: ApiResponse) {
-  const res = ensureResHelpers(rawRes);
-  if (!requirePostMethod(req, res)) return;
-
+export async function handlePaperSubjective(
+  req: ApiRequest,
+  res: ApiResponse
+): Promise<void> {
   try {
     const { sourceText, config: paperConfig, kind, count } = await parseJsonBody<{
       sourceText?: string;

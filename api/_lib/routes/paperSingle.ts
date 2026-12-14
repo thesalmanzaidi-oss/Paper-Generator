@@ -1,28 +1,22 @@
 import { Type, type Schema } from '@google/genai';
-import type { PaperConfig } from '../_lib/types.js';
+import type { PaperConfig } from '../types.js';
 import {
   buildBasePromptHeader,
   callGeminiJsonServer,
-  ensureResHelpers,
   FIB_ITEM_SCHEMA,
   MCQ_ITEM_SCHEMA,
   parseJsonBody,
-  requirePostMethod,
   sendError,
   SUBJ_ITEM_SCHEMA,
   TF_ITEM_SCHEMA,
   type ApiRequest,
   type ApiResponse,
-} from '../_lib/geminiServer.js';
+} from '../geminiServer.js';
 
-export const config = {
-  maxDuration: 60,
-};
-
-export default async function handler(req: ApiRequest, rawRes: ApiResponse) {
-  const res = ensureResHelpers(rawRes);
-  if (!requirePostMethod(req, res)) return;
-
+export async function handlePaperSingle(
+  req: ApiRequest,
+  res: ApiResponse
+): Promise<void> {
   try {
     const { sourceText, config: paperConfig, counts } = await parseJsonBody<{
       sourceText?: string;
@@ -70,7 +64,11 @@ export default async function handler(req: ApiRequest, rawRes: ApiResponse) {
     if (tfCount > 0) {
       requirements.push(
         `- Exactly ${tfCount} True/False statements, plus the correct answer (${
-          paperConfig.language === 'Urdu' ? '"صحیح" or "غلط"' : '"True" or "False"'
+          paperConfig.language === 'Urdu'
+            ? '"صحیح" or "غلط"'
+            : paperConfig.language === 'Sindhi'
+            ? '"صحيح" or "غلط"'
+            : '"True" or "False"'
         }). Each worth ${paperConfig.tfMarks} mark(s).`
       );
     }

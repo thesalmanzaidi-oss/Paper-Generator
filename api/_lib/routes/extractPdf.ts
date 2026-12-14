@@ -1,24 +1,18 @@
 import type { Part } from '@google/genai';
 import {
-  ensureResHelpers,
   getThinkingConfigForModel,
   isAllowedInlineMimeType,
   parseJsonBody,
-  requirePostMethod,
   runWithServerRetry,
   sendError,
   type ApiRequest,
   type ApiResponse,
-} from '../_lib/geminiServer.js';
+} from '../geminiServer.js';
 
-export const config = {
-  maxDuration: 60,
-};
-
-export default async function handler(req: ApiRequest, rawRes: ApiResponse) {
-  const res = ensureResHelpers(rawRes);
-  if (!requirePostMethod(req, res)) return;
-
+export async function handleExtractPdf(
+  req: ApiRequest,
+  res: ApiResponse
+): Promise<void> {
   try {
     const { fileName, mimeType, base64Data, images } = await parseJsonBody<{
       fileName?: string;
@@ -60,7 +54,7 @@ export default async function handler(req: ApiRequest, rawRes: ApiResponse) {
       text: `Transcribe ALL readable text from the document "${safeFileName}" accurately.
 Rules:
 - Preserve headings, paragraph breaks, numbered lists, and question/answer structure.
-- If the document contains Urdu (اردو), Arabic, or mixed English and Urdu text, transcribe it faithfully in its exact original script (proper Unicode Urdu script for Urdu text, English for English text).
+- If the document contains Urdu (اردو), Sindhi (سنڌي), Arabic, or mixed English and Urdu/Sindhi text, transcribe it faithfully in its exact original script (proper Unicode script for Urdu/Sindhi, English for English text).
 - Do NOT summarize, translate, or add commentary. Output ONLY the transcribed text from the pages.`,
     });
 
@@ -72,12 +66,11 @@ Rules:
           contents: { parts },
           config: {
             systemInstruction:
-              'You are a precise multilingual OCR transcriber for school textbooks and exam notes (including English and Urdu script). Output only the exact extracted text without extra commentary.',
+              'You are a precise multilingual OCR transcriber for school textbooks and exam notes (including English, Urdu, and Sindhi script). Output only the exact extracted text without extra commentary.',
             ...getThinkingConfigForModel(model),
           },
         });
 
-        console.log('[Auto Paper Generator] Raw Gemini Vision response:', response.text);
         const text = (response.text ?? '').trim();
         if (!text) {
           throw new Error('NO_TEXT_FOUND');

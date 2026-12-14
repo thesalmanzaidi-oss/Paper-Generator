@@ -3,26 +3,20 @@ import type {
   PaperConfig,
   SheetPageImage,
   SubjectiveGradeEntry,
-} from '../_lib/types.js';
+} from '../types.js';
 import {
   callGeminiJsonServer,
   dataUrlToInlinePart,
-  ensureResHelpers,
   parseJsonBody,
-  requirePostMethod,
   sendError,
   type ApiRequest,
   type ApiResponse,
-} from '../_lib/geminiServer.js';
+} from '../geminiServer.js';
 
-export const config = {
-  maxDuration: 60,
-};
-
-export default async function handler(req: ApiRequest, rawRes: ApiResponse) {
-  const res = ensureResHelpers(rawRes);
-  if (!requirePostMethod(req, res)) return;
-
+export async function handleRecheckSubjective(
+  req: ApiRequest,
+  res: ApiResponse
+): Promise<void> {
   try {
     const { pages, meta, entry } = await parseJsonBody<{
       pages?: SheetPageImage[];

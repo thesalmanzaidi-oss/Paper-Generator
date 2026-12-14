@@ -1,19 +1,13 @@
 import { Type, type Schema } from '@google/genai';
-import type { PaperLanguage, SubjectCategory } from '../_lib/types.js';
+import type { PaperLanguage, SubjectCategory } from '../types.js';
 import {
   callGeminiJsonServer,
-  ensureResHelpers,
   MODEL_LITE_CANDIDATES,
   parseJsonBody,
-  requirePostMethod,
   sendError,
   type ApiRequest,
   type ApiResponse,
-} from '../_lib/geminiServer.js';
-
-export const config = {
-  maxDuration: 60,
-};
+} from '../geminiServer.js';
 
 interface FileSnippetInput {
   fileId?: string;
@@ -128,15 +122,17 @@ const DETECT_SCHEMA: Schema = {
   ],
 };
 
-export default async function handler(req: ApiRequest, rawRes: ApiResponse) {
-  const res = ensureResHelpers(rawRes);
-  if (!requirePostMethod(req, res)) return;
-
+export async function handleDetectSubject(
+  req: ApiRequest,
+  res: ApiResponse
+): Promise<void> {
   try {
     const { files } = await parseJsonBody<{ files?: FileSnippetInput[] }>(req);
 
     if (!Array.isArray(files) || files.length === 0) {
-      res.status(400).json({ error: 'At least one file snippet is required for detection.' });
+      res
+        .status(400)
+        .json({ error: 'At least one file snippet is required for detection.' });
       return;
     }
 
@@ -220,10 +216,7 @@ ${snippetBlock}`;
         : [],
     }));
 
-    const confidence = Math.min(
-      1,
-      Math.max(0, Number(raw.confidence ?? 0.75))
-    );
+    const confidence = Math.min(1, Math.max(0, Number(raw.confidence ?? 0.75)));
 
     res.status(200).json({
       subject: (raw.subject || 'General').trim(),
